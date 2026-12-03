@@ -31,7 +31,7 @@ public:
     HRESULT STDMETHODCALLTYPE Activate(ITfThreadMgr*, TfClientId) override;
     HRESULT STDMETHODCALLTYPE Deactivate() override;
     HRESULT STDMETHODCALLTYPE ActivateEx(ITfThreadMgr*, TfClientId, DWORD) override;
-    HRESULT STDMETHODCALLTYPE OnSetFocus(BOOL) override { return S_OK; }
+    HRESULT STDMETHODCALLTYPE OnSetFocus(BOOL) override;
     HRESULT STDMETHODCALLTYPE OnTestKeyDown(ITfContext*, WPARAM, LPARAM, BOOL*) override;
     HRESULT STDMETHODCALLTYPE OnTestKeyUp(ITfContext*, WPARAM, LPARAM, BOOL*) override;
     HRESULT STDMETHODCALLTYPE OnKeyDown(ITfContext*, WPARAM, LPARAM, BOOL*) override;

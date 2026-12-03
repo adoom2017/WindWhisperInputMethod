@@ -7,6 +7,7 @@
 
 #include <algorithm>
 #include <charconv>
+#include <cwchar>
 #include <iterator>
 #include <string>
 #include <vector>
@@ -453,16 +454,25 @@ void CreateDialogControls(HWND window, DialogState *state) {
     SetWindowTheme(state->rules_list, L"Explorer", nullptr);
 
     LVCOLUMNW col{};
-    col.mask = LVCF_TEXT | LVCF_WIDTH;
+    col.mask = LVCF_TEXT | LVCF_WIDTH | LVCF_SUBITEM;
+    col.iSubItem = 0;
     col.pszText = const_cast<wchar_t *>(L"应用进程名");
     col.cx = S(360);
-    ListView_InsertColumn(state->rules_list, 0, &col);
+    SendMessageW(state->rules_list, LVM_INSERTCOLUMNW,
+                 static_cast<WPARAM>(col.iSubItem),
+                 reinterpret_cast<LPARAM>(&col));
+    col.iSubItem = 1;
     col.pszText = const_cast<wchar_t *>(L"默认模式");
     col.cx = S(140);
-    ListView_InsertColumn(state->rules_list, 1, &col);
+    SendMessageW(state->rules_list, LVM_INSERTCOLUMNW,
+                 static_cast<WPARAM>(col.iSubItem),
+                 reinterpret_cast<LPARAM>(&col));
+    col.iSubItem = 2;
     col.pszText = const_cast<wchar_t *>(L"来源");
     col.cx = S(160);
-    ListView_InsertColumn(state->rules_list, 2, &col);
+    SendMessageW(state->rules_list, LVM_INSERTCOLUMNW,
+                 static_cast<WPARAM>(col.iSubItem),
+                 reinterpret_cast<LPARAM>(&col));
 
     y += list_h + S(12);
 

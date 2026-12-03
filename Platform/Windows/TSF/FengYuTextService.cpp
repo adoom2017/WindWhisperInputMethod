@@ -418,6 +418,22 @@ public:
         return found == sessions_.end() ? nullptr : found->second;
     }
 
+    bool HasActiveComposition() const {
+        for (const auto &entry : sessions_) {
+            const auto &session = entry.second;
+            if (!session) continue;
+            if (session->composition != nullptr) return true;
+            if (session->session) {
+                fy_snapshot snapshot{};
+                if (fy_session_snapshot(session->session, &snapshot) &&
+                    snapshot.is_composing) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
     std::shared_ptr<FengYuContextSession> GetOrCreate(ITfContext *context) {
         if (auto existing = Find(context)) {
             return existing;
@@ -1804,6 +1820,7 @@ void FengYuTextService::NoteHostKey(ITfContext *context, WPARAM virtual_key) {
     }
     if (KeyStateDown(VK_CONTROL) || KeyStateDown(VK_MENU) ||
         KeyStateDown(VK_LWIN) || KeyStateDown(VK_RWIN)) {
+        state_->NoteHostChar(context, '\0');
         return;
     }
     const bool shift = KeyStateDown(VK_SHIFT);
@@ -2225,6 +2242,27 @@ HRESULT FengYuTextService::OnUninitDocumentMgr(ITfDocumentMgr *document_manager)
     return S_OK;
 }
 
+HRESULT FengYuTextService::OnSetFocus(BOOL foreground) {
+    if (!foreground) {
+        had_focus_ = false;
+        return S_OK;
+    }
+    if (state_->HasActiveComposition()) {
+        had_focus_ = true;
+        return S_OK;
+    }
+    const bool gaining_app_focus = !had_focus_ || !app_mode_applied_;
+    if (gaining_app_focus) {
+        ReloadAllSettings(false);
+        if (state_->CustomPhrasesChanged()) {
+            ReloadCustomPhrases();
+        }
+        ApplyResolvedAppMode(true);
+    }
+    had_focus_ = true;
+    return S_OK;
+}
+
 HRESULT FengYuTextService::OnSetFocus(
     ITfDocumentMgr *focused, ITfDocumentMgr *previous) {
     if (previous && previous != focused) {
@@ -2239,7 +2277,7 @@ HRESULT FengYuTextService::OnSetFocus(
     if (state_->CustomPhrasesChanged()) {
         ReloadCustomPhrases();
     }
-    if (gaining_app_focus) {
+    if (gaining_app_focus && !state_->HasActiveComposition()) {
         ApplyResolvedAppMode(true);
     }
     had_focus_ = true;
