@@ -1,0 +1,240 @@
+import XCTest
+
+final class KeyboardFeatureUnitTests: XCTestCase {
+
+    // MARK: - Spacebar Cursor Trackpad State Machine
+
+    func testSpacebarSmallTapDoesNotActivateTrackpad() {
+        var machine = SpacebarTrackpadStateMachine(activationThreshold: 14, stepDistance: 11)
+        machine.begin(x: 150, y: 20, canActivate: true)
+
+        let update = machine.move(x: 155, y: 22)
+        XCTAssertFalse(update.didActivate)
+        XCTAssertEqual(update.characterSteps, 0)
+        XCTAssertFalse(machine.isActive)
+
+        let consumed = machine.end()
+        XCTAssertFalse(consumed, "Normal space tap must not be suppressed")
+    }
+
+    func testSpacebarHorizontalDragActivatesAndSteps() {
+        var machine = SpacebarTrackpadStateMachine(activationThreshold: 14, stepDistance: 11)
+        machine.begin(x: 100, y: 20, canActivate: true)
+
+        // Sub-threshold movement.
+        XCTAssertEqual(machine.move(x: 110, y: 20), .init(didActivate: false, characterSteps: 0))
+
+        // Crosses +14pt threshold -> activates and emits +1 step immediately.
+        XCTAssertEqual(machine.move(x: 114, y: 20), .init(didActivate: true, characterSteps: 1))
+        XCTAssertTrue(machine.isActive)
+
+        // Accumulates +5pt (not enough for a step yet).
+        XCTAssertEqual(machine.move(x: 119, y: 20), .init(didActivate: false, characterSteps: 0))
+
+        // Accumulates +6pt more -> total +11pt -> +1 step.
+        XCTAssertEqual(machine.move(x: 125, y: 20), .init(didActivate: false, characterSteps: 1))
+
+        // Reverse direction by -22pt -> -2 steps.
+        XCTAssertEqual(machine.move(x: 103, y: 20), .init(didActivate: false, characterSteps: -2))
+
+        XCTAssertTrue(machine.end(), "Activated trackpad drag must suppress space insertion")
+        XCTAssertFalse(machine.isActive)
+    }
+
+    func testSpacebarFastFlickEmitsMultipleSteps() {
+        var machine = SpacebarTrackpadStateMachine(activationThreshold: 14, stepDistance: 11)
+        machine.begin(x: 200, y: 20, canActivate: true)
+
+        // Jump -47pt in one move: 1 step for -14pt + 3 steps for remaining -33pt = -4.
+        let update = machine.move(x: 153, y: 20)
+        XCTAssertTrue(update.didActivate)
+        XCTAssertEqual(update.characterSteps, -4)
+        XCTAssertTrue(machine.end())
+    }
+
+    func testSpacebarVerticalSwipeLocksOutTrackpad() {
+        var machine = SpacebarTrackpadStateMachine(activationThreshold: 14, stepDistance: 11)
+        machine.begin(x: 100, y: 50, canActivate: true)
+
+        XCTAssertEqual(machine.move(x: 105, y: 20), .init(didActivate: false, characterSteps: 0))
+        // Subsequent horizontal movement must stay disabled for this touch.
+        XCTAssertEqual(machine.move(x: 180, y: 20), .init(didActivate: false, characterSteps: 0))
+        XCTAssertFalse(machine.end())
+    }
+
+    func testSpacebarDisabledWhileComposing() {
+        var machine = SpacebarTrackpadStateMachine(activationThreshold: 14, stepDistance: 11)
+        machine.begin(x: 100, y: 20, canActivate: false)
+
+        let update = machine.move(x: 160, y: 20)
+        XCTAssertFalse(update.didActivate)
+        XCTAssertEqual(update.characterSteps, 0)
+        XCTAssertFalse(machine.isActive)
+        XCTAssertFalse(machine.end())
+    }
+
+    // MARK: - Backspace Swipe-Left State Machine
+
+    func testBackspaceSwipeLeftClearsComposingOnce() {
+        var machine = BackspaceSwipeStateMachine(swipeLeftThreshold: 24)
+        machine.begin(x: 340, y: 120, isComposing: true)
+
+        XCTAssertEqual(machine.move(x: 325, y: 120, isComposing: true), .none)
+        XCTAssertEqual(machine.move(x: 316, y: 122, isComposing: true), .clearComposing)
+        // Must not fire repeatedly during the same touch.
+        XCTAssertEqual(machine.move(x: 280, y: 122, isComposing: true), .none)
+        XCTAssertTrue(machine.end(), "Swipe-left clear must suppress normal single-char delete")
+    }
+
+    func testBackspaceSwipeLeftIgnoredWhenNotComposing() {
+        var machine = BackspaceSwipeStateMachine(swipeLeftThreshold: 24)
+        machine.begin(x: 340, y: 120, isComposing: false)
+
+        XCTAssertEqual(machine.move(x: 290, y: 120, isComposing: false), .none)
+        XCTAssertFalse(machine.end())
+    }
+
+    func testBackspaceVerticalOrRightSwipeDoesNotClear() {
+        var vertical = BackspaceSwipeStateMachine(swipeLeftThreshold: 24)
+        vertical.begin(x: 340, y: 120, isComposing: true)
+        XCTAssertEqual(vertical.move(x: 312, y: 80, isComposing: true), .none)
+        XCTAssertFalse(vertical.end())
+
+        var right = BackspaceSwipeStateMachine(swipeLeftThreshold: 24)
+        right.begin(x: 340, y: 120, isComposing: true)
+        XCTAssertEqual(right.move(x: 380, y: 120, isComposing: true), .none)
+        XCTAssertFalse(right.end())
+    }
+
+    // MARK: - Xiaohe Double-Pinyin Keycap Hints
+
+    func testXiaoheKeycapHintsCompleteTable() {
+        let expected: [String: String?] = [
+            "q": "iu", "w": "ei", "e": nil, "r": "uan", "t": "üe",
+            "y": "un", "u": "sh", "i": "ch", "o": "uo", "p": "ie",
+            "a": nil, "s": "ong·iong", "d": "ai", "f": "en", "g": "eng",
+            "h": "ang", "j": "an", "k": "ing·uai", "l": "iang·uang",
+            "z": "ou", "x": "ia·ua", "c": "ao", "v": "zh·ui", "b": "in",
+            "n": "iao", "m": "ian",
+        ]
+        XCTAssertEqual(expected.count, 26)
+        for (key, expectedHint) in expected {
+            XCTAssertEqual(XiaoheKeycapHints.hint(for: key), expectedHint, "Mismatch for key '\(key)'")
+            XCTAssertEqual(XiaoheKeycapHints.hint(for: key.uppercased()), expectedHint, "Case-insensitive mismatch for '\(key)'")
+        }
+        XCTAssertNil(XiaoheKeycapHints.hint(for: "1"))
+        XCTAssertNil(XiaoheKeycapHints.hint(for: ""))
+        XCTAssertNil(XiaoheKeycapHints.hint(for: "ab"))
+    }
+
+    func testXiaoheHintsVisibilityRules() {
+        XCTAssertTrue(XiaoheKeycapHints.shouldShowHints(
+            schema: .flypy, isASCIIMode: false, isLettersLayout: true, isShifted: false, isEnabled: true
+        ))
+        XCTAssertTrue(XiaoheKeycapHints.shouldShowHints(
+            schema: .flypyPhonetic, isASCIIMode: false, isLettersLayout: true, isShifted: false, isEnabled: true
+        ))
+        XCTAssertFalse(XiaoheKeycapHints.shouldShowHints(
+            schema: .fullPinyin, isASCIIMode: false, isLettersLayout: true, isShifted: false, isEnabled: true
+        ))
+        XCTAssertFalse(XiaoheKeycapHints.shouldShowHints(
+            schema: .flypy, isASCIIMode: true, isLettersLayout: true, isShifted: false, isEnabled: true
+        ))
+        XCTAssertFalse(XiaoheKeycapHints.shouldShowHints(
+            schema: .flypy, isASCIIMode: false, isLettersLayout: false, isShifted: false, isEnabled: true
+        ))
+        XCTAssertFalse(XiaoheKeycapHints.shouldShowHints(
+            schema: .flypy, isASCIIMode: false, isLettersLayout: true, isShifted: true, isEnabled: true
+        ))
+        XCTAssertFalse(XiaoheKeycapHints.shouldShowHints(
+            schema: .flypy, isASCIIMode: false, isLettersLayout: true, isShifted: false, isEnabled: false
+        ))
+    }
+
+    // MARK: - Ephemeral Clipboard Quick-Paste Capsule
+
+    func testClipboardClassifierVerificationCodes() {
+        XCTAssertEqual(
+            ClipboardCapsuleClassifier.classify("839201"),
+            ClipboardCapsuleItem(kind: .verificationCode, insertText: "839201", previewText: "839201")
+        )
+        XCTAssertEqual(
+            ClipboardCapsuleClassifier.classify(" 123-456 "),
+            ClipboardCapsuleItem(kind: .verificationCode, insertText: "123456", previewText: "123456")
+        )
+        XCTAssertEqual(
+            ClipboardCapsuleClassifier.classify("【风语】您的验证码为 482910，5分钟内有效。"),
+            ClipboardCapsuleItem(kind: .verificationCode, insertText: "482910", previewText: "482910")
+        )
+        XCTAssertEqual(
+            ClipboardCapsuleClassifier.classify("Your verification code is 904812."),
+            ClipboardCapsuleItem(kind: .verificationCode, insertText: "904812", previewText: "904812")
+        )
+
+        // Non-OTP numbers fall back to plain text.
+        XCTAssertEqual(ClipboardCapsuleClassifier.classify("123")?.kind, .text)
+        XCTAssertEqual(ClipboardCapsuleClassifier.classify("13800138000")?.kind, .text)
+    }
+
+    func testClipboardClassifierURLAndGeneralText() {
+        let urlItem = ClipboardCapsuleClassifier.classify("  https://windwhisper.example.com/docs/getting-started  ")
+        XCTAssertEqual(urlItem?.kind, .url)
+        XCTAssertEqual(urlItem?.insertText, "https://windwhisper.example.com/docs/getting-started")
+        XCTAssertTrue(urlItem?.previewText.hasPrefix("windwhisper.example.com") == true)
+        XCTAssertLessThanOrEqual(urlItem?.previewText.count ?? 999, ClipboardCapsuleClassifier.maximumPreviewLength)
+
+        let wwwItem = ClipboardCapsuleClassifier.classify("www.apple.com")
+        XCTAssertEqual(wwwItem?.kind, .url)
+        XCTAssertEqual(wwwItem?.insertText, "www.apple.com")
+
+        let textItem = ClipboardCapsuleClassifier.classify("Hello\n  world   from   WindWhisper keyboard!")
+        XCTAssertEqual(textItem?.kind, .text)
+        XCTAssertEqual(textItem?.insertText, "Hello\n  world   from   WindWhisper keyboard!")
+        XCTAssertEqual(textItem?.previewText.contains("\n"), false)
+        XCTAssertLessThanOrEqual(textItem?.previewText.count ?? 999, ClipboardCapsuleClassifier.maximumPreviewLength)
+
+        XCTAssertNil(ClipboardCapsuleClassifier.classify(nil))
+        XCTAssertNil(ClipboardCapsuleClassifier.classify(""))
+        XCTAssertNil(ClipboardCapsuleClassifier.classify("   \n\t  "))
+        XCTAssertNil(ClipboardCapsuleClassifier.classify(String(repeating: "a", count: 5000)))
+    }
+
+    func testClipboardStateMachineChangeCountDedupAndPrivacyWipe() {
+        var machine = ClipboardCapsuleStateMachine(autoDismissDuration: 14.0)
+
+        // Disabled or missing Full Access must never read pasteboard.
+        XCTAssertFalse(machine.shouldReadPasteboard(changeCount: 1, hasFullAccess: false, hasStrings: true, isEnabled: true))
+        XCTAssertFalse(machine.shouldReadPasteboard(changeCount: 1, hasFullAccess: true, hasStrings: true, isEnabled: false))
+        XCTAssertNil(machine.lastObservedChangeCount)
+
+        // First observation with Full Access and strings advances changeCount and allows 1 read.
+        XCTAssertTrue(machine.shouldReadPasteboard(changeCount: 5, hasFullAccess: true, hasStrings: true, isEnabled: true))
+        XCTAssertEqual(machine.lastObservedChangeCount, 5)
+
+        // Same or older changeCount MUST NOT trigger another pasteboard read.
+        XCTAssertFalse(machine.shouldReadPasteboard(changeCount: 5, hasFullAccess: true, hasStrings: true, isEnabled: true))
+        XCTAssertFalse(machine.shouldReadPasteboard(changeCount: 4, hasFullAccess: true, hasStrings: true, isEnabled: true))
+
+        // Presenting and consuming immediately wipes in-memory state.
+        let presented = machine.present(rawClipboardText: "839201", now: 100.0)
+        XCTAssertEqual(presented?.insertText, "839201")
+        XCTAssertNotNil(machine.activeItem)
+
+        let pasted = machine.consumeForPaste()
+        XCTAssertEqual(pasted, "839201")
+        XCTAssertNil(machine.activeItem, "Clipboard text must be wiped immediately after paste")
+        XCTAssertNil(machine.consumeForPaste(), "Second paste must yield nil")
+
+        // New changeCount without strings records changeCount without reading.
+        XCTAssertFalse(machine.shouldReadPasteboard(changeCount: 6, hasFullAccess: true, hasStrings: false, isEnabled: true))
+        XCTAssertEqual(machine.lastObservedChangeCount, 6)
+
+        // Subsequent changeCount with strings allows reading and auto-dismiss wipes after 14s.
+        XCTAssertTrue(machine.shouldReadPasteboard(changeCount: 7, hasFullAccess: true, hasStrings: true, isEnabled: true))
+        XCTAssertNotNil(machine.present(rawClipboardText: "https://apple.com", now: 200.0))
+        XCTAssertFalse(machine.checkAutoDismiss(now: 213.9))
+        XCTAssertNotNil(machine.activeItem)
+        XCTAssertTrue(machine.checkAutoDismiss(now: 214.0))
+        XCTAssertNil(machine.activeItem, "Auto-dismiss must wipe in-memory clipboard state")
+    }
+}

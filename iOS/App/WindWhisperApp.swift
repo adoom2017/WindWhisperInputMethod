@@ -43,6 +43,18 @@ struct SettingsView: View {
     )
     private var inputPrediction = KeyboardSharedPreferences.defaultInputPrediction
 
+    @AppStorage(
+        KeyboardSharedPreferences.showDoublePinyinHintsKey,
+        store: UserDefaults(suiteName: KeyboardSharedPreferences.appGroupIdentifier)
+    )
+    private var showDoublePinyinHints = KeyboardSharedPreferences.defaultShowDoublePinyinHints
+
+    @AppStorage(
+        KeyboardSharedPreferences.clipboardCapsuleEnabledKey,
+        store: UserDefaults(suiteName: KeyboardSharedPreferences.appGroupIdentifier)
+    )
+    private var clipboardCapsuleEnabled = KeyboardSharedPreferences.defaultClipboardCapsuleEnabled
+
     @Environment(\.openURL) private var openURL
     @State private var trialText = ""
 
@@ -84,6 +96,12 @@ struct SettingsView: View {
                 }
 
                 Section {
+                    Toggle("双拼键位提示", isOn: $showDoublePinyinHints)
+                } footer: {
+                    Text("在使用小鹤音形或小鹤双拼时，在字母键右上角显示声母与韵母提示；切换到英文或风语全拼时自动隐藏。")
+                }
+
+                Section {
                     NavigationLink("自定义词组") {
                         CustomPhrasesView()
                     }
@@ -103,6 +121,12 @@ struct SettingsView: View {
                     Toggle("输入联想", isOn: $inputPrediction)
                 } footer: {
                     Text("上屏后在候选栏推荐接下来可能输入的词，例如输入“我们”后推荐“的”“都”“可以”。键盘会记住你常连着输入的词，把它们排到前面，记录只保存在本机；关闭后显示常用标点，也不再记录。")
+                }
+
+                Section {
+                    Toggle("剪贴板快捷胶囊", isOn: $clipboardCapsuleEnabled)
+                } footer: {
+                    Text("检测到新复制的验证码、链接或文本时，在候选栏上方短暂显示快捷粘贴胶囊。点击粘贴、开始输入或片刻后自动清除，不保存任何历史记录。需开启“允许完全访问”。")
                 }
 
                 Section("按键反馈") {

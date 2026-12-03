@@ -14,12 +14,15 @@
 		3AD5A6BFA323B7ADD0500483 /* CustomPhrasesView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3E56DFCFE7E3AAA70D3A3A34 /* CustomPhrasesView.swift */; };
 		3E3C4C0F228D34C025469D5E /* KeyboardViewController.swift in Sources */ = {isa = PBXBuildFile; fileRef = 686FC8C2E08FCB7D3707E5B2 /* KeyboardViewController.swift */; };
 		51CB402FFFDA87FD40398FC5 /* pinyin-data-MIT.txt in Resources */ = {isa = PBXBuildFile; fileRef = 07340F4AE2FFA3488D9FB662 /* pinyin-data-MIT.txt */; };
+		53B6BEB2DE331F2C2F59C17F /* KeyboardFeatureUnitTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = FDE273452C9CE7868B64E00B /* KeyboardFeatureUnitTests.swift */; };
+		619B12D8569B36D229531925 /* KeyboardSharedStorage.swift in Sources */ = {isa = PBXBuildFile; fileRef = 835C6407840760192FE2753C /* KeyboardSharedStorage.swift */; };
 		62D13AE28A1EA623127AA48C /* InputModels.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8F76FD6BEEA28548083D2357 /* InputModels.swift */; };
 		6E537B3358D3B54954B760CE /* WindWhisperKeyboard.appex in Embed Foundation Extensions */ = {isa = PBXBuildFile; fileRef = F26E7AA65F3C0C986572CDA7 /* WindWhisperKeyboard.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
 		8DD8F420040DD719CA5DC01E /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = B54DCB6B5537484BC645FFB8 /* Assets.xcassets */; };
 		96CD1777415D2B1E495B2A30 /* InputPredictions.swift in Sources */ = {isa = PBXBuildFile; fileRef = E7C017DA06DCEB45687447DB /* InputPredictions.swift */; };
 		BFA1B9D2CBA39D000BE8C371 /* WindWhisperApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = A537BA2A4E6D99ED16E2F5FD /* WindWhisperApp.swift */; };
 		BFAB557589ECEA023C34FA55 /* InputEnginePlatform.swift in Sources */ = {isa = PBXBuildFile; fileRef = D679FC226880EDAFF5777FD8 /* InputEnginePlatform.swift */; };
+		CBD826863172B5EBEF72E400 /* FengYuSchema.swift in Sources */ = {isa = PBXBuildFile; fileRef = FDE9EBF93011234D88C8F4F4 /* FengYuSchema.swift */; };
 		CF9A33C941EBD66733648122 /* CustomWords.swift in Sources */ = {isa = PBXBuildFile; fileRef = 49B149810274305ED5B8AD28 /* CustomWords.swift */; };
 		ECFD969D5CF6F31CF765903D /* KeyboardSharedStorage.swift in Sources */ = {isa = PBXBuildFile; fileRef = 835C6407840760192FE2753C /* KeyboardSharedStorage.swift */; };
 		F5E2D2ACCE0B2020E715C94E /* predict.txt in Resources */ = {isa = PBXBuildFile; fileRef = D598F7C07360E6DFE30D69F1 /* predict.txt */; };
@@ -60,15 +63,17 @@
 		6FFC0E4E33BFFABC77BDCB23 /* InputService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = InputService.swift; sourceTree = "<group>"; };
 		835C6407840760192FE2753C /* KeyboardSharedStorage.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = KeyboardSharedStorage.swift; sourceTree = "<group>"; };
 		87353C1C61BD3E0021002045 /* WindWhisperKeyboard.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = WindWhisperKeyboard.entitlements; sourceTree = "<group>"; };
+		87F57D3D77DBE10A640A1CCD /* WindWhisperTests.xctest */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.cfbundle; path = WindWhisperTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 		8F76FD6BEEA28548083D2357 /* InputModels.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = InputModels.swift; sourceTree = "<group>"; };
 		9B52AF4B6E1E48BCC2D53370 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist; path = Info.plist; sourceTree = "<group>"; };
 		A537BA2A4E6D99ED16E2F5FD /* WindWhisperApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WindWhisperApp.swift; sourceTree = "<group>"; };
 		B54DCB6B5537484BC645FFB8 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
-		D245C214A998F1B518A62AC6 /* WindWhisper.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = WindWhisper.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		D245C214A998F1B518A62AC6 /* WindWhisper.app */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.application; path = WindWhisper.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		D598F7C07360E6DFE30D69F1 /* predict.txt */ = {isa = PBXFileReference; lastKnownFileType = text; path = predict.txt; sourceTree = "<group>"; };
 		D679FC226880EDAFF5777FD8 /* InputEnginePlatform.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = InputEnginePlatform.swift; sourceTree = "<group>"; };
 		E7C017DA06DCEB45687447DB /* InputPredictions.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = InputPredictions.swift; sourceTree = "<group>"; };
-		F26E7AA65F3C0C986572CDA7 /* WindWhisperKeyboard.appex */ = {isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; includeInIndex = 0; path = WindWhisperKeyboard.appex; sourceTree = BUILT_PRODUCTS_DIR; };
+		F26E7AA65F3C0C986572CDA7 /* WindWhisperKeyboard.appex */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = "wrapper.app-extension"; path = WindWhisperKeyboard.appex; sourceTree = BUILT_PRODUCTS_DIR; };
+		FDE273452C9CE7868B64E00B /* KeyboardFeatureUnitTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = KeyboardFeatureUnitTests.swift; sourceTree = "<group>"; };
 		FDE9EBF93011234D88C8F4F4 /* FengYuSchema.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FengYuSchema.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
@@ -87,6 +92,7 @@
 			children = (
 				D245C214A998F1B518A62AC6 /* WindWhisper.app */,
 				F26E7AA65F3C0C986572CDA7 /* WindWhisperKeyboard.appex */,
+				87F57D3D77DBE10A640A1CCD /* WindWhisperTests.xctest */,
 			);
 			name = Products;
 			sourceTree = "<group>";
@@ -122,6 +128,7 @@
 				AAA5A01EFBFC85ACEBC12D14 /* Resources */,
 				4A4C407AAA89F1A91F94C084 /* Shared */,
 				E89C3EE34F6557865F51E47F /* SwiftAdapter */,
+				760F3D1C42BBD0E16A6F419F /* Tests */,
 				29B19FAB1932D32B98B450EA /* Products */,
 			);
 			sourceTree = "<group>";
@@ -132,6 +139,14 @@
 				835C6407840760192FE2753C /* KeyboardSharedStorage.swift */,
 			);
 			path = Shared;
+			sourceTree = "<group>";
+		};
+		760F3D1C42BBD0E16A6F419F /* Tests */ = {
+			isa = PBXGroup;
+			children = (
+				FDE273452C9CE7868B64E00B /* KeyboardFeatureUnitTests.swift */,
+			);
+			path = Tests;
 			sourceTree = "<group>";
 		};
 		AAA5A01EFBFC85ACEBC12D14 /* Resources */ = {
@@ -207,6 +222,23 @@
 			productReference = D245C214A998F1B518A62AC6 /* WindWhisper.app */;
 			productType = "com.apple.product-type.application";
 		};
+		EFDCA60321FE63F0E43AA36C /* WindWhisperTests */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = 32953CBF4D567473D2322777 /* Build configuration list for PBXNativeTarget "WindWhisperTests" */;
+			buildPhases = (
+				A257ACAF2DDA946FAA9C955D /* Sources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			name = WindWhisperTests;
+			packageProductDependencies = (
+			);
+			productName = WindWhisperTests;
+			productReference = 87F57D3D77DBE10A640A1CCD /* WindWhisperTests.xctest */;
+			productType = "com.apple.product-type.bundle.unit-test";
+		};
 /* End PBXNativeTarget section */
 
 /* Begin PBXProject section */
@@ -214,13 +246,17 @@
 			isa = PBXProject;
 			attributes = {
 				BuildIndependentTargetsInParallel = YES;
-				LastUpgradeCheck = 2700;
+				LastUpgradeCheck = 1600;
 				TargetAttributes = {
 					30C48B653CDCF369B5D01B8B = {
 						DevelopmentTeam = YH6JCRN97J;
 						ProvisioningStyle = Automatic;
 					};
 					D3CDC1B26A6ED977EB2EECB4 = {
+						DevelopmentTeam = YH6JCRN97J;
+						ProvisioningStyle = Automatic;
+					};
+					EFDCA60321FE63F0E43AA36C = {
 						DevelopmentTeam = YH6JCRN97J;
 						ProvisioningStyle = Automatic;
 					};
@@ -242,6 +278,7 @@
 			targets = (
 				D3CDC1B26A6ED977EB2EECB4 /* WindWhisper */,
 				30C48B653CDCF369B5D01B8B /* WindWhisperKeyboard */,
+				EFDCA60321FE63F0E43AA36C /* WindWhisperTests */,
 			);
 		};
 /* End PBXProject section */
@@ -282,6 +319,16 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
+		A257ACAF2DDA946FAA9C955D /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				CBD826863172B5EBEF72E400 /* FengYuSchema.swift in Sources */,
+				53B6BEB2DE331F2C2F59C17F /* KeyboardFeatureUnitTests.swift in Sources */,
+				619B12D8569B36D229531925 /* KeyboardSharedStorage.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 		B8DC2287B36966A43AAA6C6F /* Sources */ = {
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
@@ -310,14 +357,11 @@
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CODE_SIGN_ENTITLEMENTS = App/WindWhisper.entitlements;
 				CODE_SIGN_IDENTITY = "iPhone Developer";
-				CURRENT_PROJECT_VERSION = 5;
 				INFOPLIST_FILE = App/Info.plist;
-				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.productivity";
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
-				MARKETING_VERSION = 1.0.0;
 				PRODUCT_BUNDLE_IDENTIFIER = com.shendongchun.inputmethod.windwhisper.ios;
 				SDKROOT = iphoneos;
 				TARGETED_DEVICE_FAMILY = "1,2";
@@ -330,14 +374,11 @@
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CODE_SIGN_ENTITLEMENTS = App/WindWhisper.entitlements;
 				CODE_SIGN_IDENTITY = "iPhone Developer";
-				CURRENT_PROJECT_VERSION = 5;
 				INFOPLIST_FILE = App/Info.plist;
-				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.productivity";
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
-				MARKETING_VERSION = 1.0.0;
 				PRODUCT_BUNDLE_IDENTIFIER = com.shendongchun.inputmethod.windwhisper.ios;
 				SDKROOT = iphoneos;
 				TARGETED_DEVICE_FAMILY = "1,2";
@@ -383,7 +424,6 @@
 				DEVELOPMENT_TEAM = YH6JCRN97J;
 				ENABLE_NS_ASSERTIONS = NO;
 				ENABLE_STRICT_OBJC_MSGSEND = YES;
-				ENABLE_USER_SCRIPT_SANDBOXING = YES;
 				GCC_C_LANGUAGE_STANDARD = gnu11;
 				GCC_NO_COMMON_BLOCKS = YES;
 				GCC_WARN_64_TO_32_BIT_CONVERSION = YES;
@@ -395,13 +435,43 @@
 				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
 				MTL_ENABLE_DEBUG_INFO = NO;
 				MTL_FAST_MATH = YES;
-				ONLY_ACTIVE_ARCH = YES;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SDKROOT = iphoneos;
-				STRING_CATALOG_GENERATE_SYMBOLS = YES;
 				SWIFT_COMPILATION_MODE = wholemodule;
 				SWIFT_OPTIMIZATION_LEVEL = "-O";
 				SWIFT_VERSION = 6.0;
+			};
+			name = Release;
+		};
+		58323671EF6D82AA3F56776A /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				BUNDLE_LOADER = "$(TEST_HOST)";
+				GENERATE_INFOPLIST_FILE = YES;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@loader_path/Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = com.shendongchun.inputmethod.windwhisper.ios.tests;
+				SDKROOT = iphoneos;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Debug;
+		};
+		6A00845848F22A12CB6C5080 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				BUNDLE_LOADER = "$(TEST_HOST)";
+				GENERATE_INFOPLIST_FILE = YES;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@loader_path/Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = com.shendongchun.inputmethod.windwhisper.ios.tests;
+				SDKROOT = iphoneos;
+				TARGETED_DEVICE_FAMILY = "1,2";
 			};
 			name = Release;
 		};
@@ -461,7 +531,6 @@
 				DEVELOPMENT_TEAM = YH6JCRN97J;
 				ENABLE_STRICT_OBJC_MSGSEND = YES;
 				ENABLE_TESTABILITY = YES;
-				ENABLE_USER_SCRIPT_SANDBOXING = YES;
 				GCC_C_LANGUAGE_STANDARD = gnu11;
 				GCC_DYNAMIC_NO_PIC = NO;
 				GCC_NO_COMMON_BLOCKS = YES;
@@ -482,7 +551,6 @@
 				ONLY_ACTIVE_ARCH = YES;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SDKROOT = iphoneos;
-				STRING_CATALOG_GENERATE_SYMBOLS = YES;
 				SWIFT_ACTIVE_COMPILATION_CONDITIONS = DEBUG;
 				SWIFT_OPTIMIZATION_LEVEL = "-Onone";
 				SWIFT_VERSION = 6.0;
@@ -509,6 +577,15 @@
 /* End XCBuildConfiguration section */
 
 /* Begin XCConfigurationList section */
+		32953CBF4D567473D2322777 /* Build configuration list for PBXNativeTarget "WindWhisperTests" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				58323671EF6D82AA3F56776A /* Debug */,
+				6A00845848F22A12CB6C5080 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Debug;
+		};
 		53680D43BEA46FAE431C8D7F /* Build configuration list for PBXProject "WindWhisperiOS" */ = {
 			isa = XCConfigurationList;
 			buildConfigurations = (
@@ -516,7 +593,7 @@
 				30CA57E0ED8C6003266AB5BD /* Release */,
 			);
 			defaultConfigurationIsVisible = 0;
-			defaultConfigurationName = Release;
+			defaultConfigurationName = Debug;
 		};
 		5D5E677773F1B53AE1C5322A /* Build configuration list for PBXNativeTarget "WindWhisper" */ = {
 			isa = XCConfigurationList;
@@ -525,7 +602,7 @@
 				021266FB3EE471274A2257A9 /* Release */,
 			);
 			defaultConfigurationIsVisible = 0;
-			defaultConfigurationName = Release;
+			defaultConfigurationName = Debug;
 		};
 		7D94C463249E2F9C3A3294A6 /* Build configuration list for PBXNativeTarget "WindWhisperKeyboard" */ = {
 			isa = XCConfigurationList;
@@ -534,7 +611,7 @@
 				FBCD645779CA1956704B3A42 /* Release */,
 			);
 			defaultConfigurationIsVisible = 0;
-			defaultConfigurationName = Release;
+			defaultConfigurationName = Debug;
 		};
 /* End XCConfigurationList section */
 	};

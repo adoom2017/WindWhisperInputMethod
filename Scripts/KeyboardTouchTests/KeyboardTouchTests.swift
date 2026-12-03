@@ -374,4 +374,31 @@ final class KeyboardTouchTests: XCTestCase {
         app.buttons["q"].tap()
         XCTAssertEqual(output.label, "QQWq", "Tapping Shift again disables caps lock")
     }
+
+    @MainActor
+    func testSpacebarCursorTrackpadDrag() {
+        let app = XCUIApplication()
+        app.launchArguments = ["--keyboard-touch-test"]
+        app.launch()
+        let q = app.buttons["q"]
+        XCTAssertTrue(q.waitForExistence(timeout: 10))
+        let output = app.staticTexts["typedText"]
+
+        app.buttons["a"].tap()
+        app.buttons["b"].tap()
+        app.buttons["c"].tap()
+        XCTAssertEqual(output.label, "abc")
+
+        // Drag horizontally left across the spacebar (away from the trailing 中/英 button).
+        let space = app.buttons["空格"]
+        let dragStart = space.coordinate(withNormalizedOffset: CGVector(dx: 0.65, dy: 0.5))
+        let dragLeft = space.coordinate(withNormalizedOffset: CGVector(dx: 0.10, dy: 0.5))
+        dragStart.press(forDuration: 0.05, thenDragTo: dragLeft)
+
+        // Trackpad drag must suppress space insertion and move caret left before 'c'.
+        XCTAssertEqual(output.label, "abc", "Trackpad drag must not insert a space")
+        app.buttons["x"].tap()
+        XCTAssertTrue(output.label.contains("x") && !output.label.hasSuffix("x") && !output.label.contains(" "),
+                      "Expected caret moved left before typing 'x', got: \(output.label)")
+    }
 }

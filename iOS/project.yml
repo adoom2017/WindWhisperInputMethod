@@ -15,6 +15,9 @@ schemes:
         WindWhisper: all
     run:
       config: Debug
+    test:
+      targets:
+        - WindWhisperTests
     archive:
       config: Release
 targets:
@@ -56,3 +59,14 @@ targets:
         INFOPLIST_FILE: Keyboard/Info.plist
         CODE_SIGN_ENTITLEMENTS: Keyboard/WindWhisperKeyboard.entitlements
         SKIP_INSTALL: YES
+  WindWhisperTests:
+    type: bundle.unit-test
+    platform: iOS
+    sources:
+      - path: Tests
+      - path: Shared/KeyboardSharedStorage.swift
+      - path: Keyboard/FengYuSchema.swift
+    settings:
+      base:
+        GENERATE_INFOPLIST_FILE: YES
+        PRODUCT_BUNDLE_IDENTIFIER: com.shendongchun.inputmethod.windwhisper.ios.tests

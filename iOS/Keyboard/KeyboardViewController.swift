@@ -28,6 +28,22 @@ private enum KeyboardPreferences {
         return defaults.bool(forKey: KeyboardSharedPreferences.inputPredictionKey)
     }
 
+    static var showDoublePinyinHints: Bool {
+        guard let defaults = UserDefaults(suiteName: KeyboardSharedPreferences.appGroupIdentifier),
+              defaults.object(forKey: KeyboardSharedPreferences.showDoublePinyinHintsKey) != nil else {
+            return KeyboardSharedPreferences.defaultShowDoublePinyinHints
+        }
+        return defaults.bool(forKey: KeyboardSharedPreferences.showDoublePinyinHintsKey)
+    }
+
+    static var clipboardCapsuleEnabled: Bool {
+        guard let defaults = UserDefaults(suiteName: KeyboardSharedPreferences.appGroupIdentifier),
+              defaults.object(forKey: KeyboardSharedPreferences.clipboardCapsuleEnabledKey) != nil else {
+            return KeyboardSharedPreferences.defaultClipboardCapsuleEnabled
+        }
+        return defaults.bool(forKey: KeyboardSharedPreferences.clipboardCapsuleEnabledKey)
+    }
+
     static var selectedSchemaIdentifier: String {
         UserDefaults(suiteName: KeyboardSharedPreferences.appGroupIdentifier)?
             .string(forKey: KeyboardSharedPreferences.schemaKey)
@@ -108,8 +124,20 @@ final class KeyboardViewController: UIInputViewController, UICollectionViewDataS
     }
 
     /// Brand colors from docs/DESIGN_SYSTEM.md. Keys keep the system keyboard
-    /// look; the brand only marks the selected candidate.
+    /// look; the brand marks selected candidates, accents, and subtle hints.
     private enum KeyboardPalette {
+        static func surface(dark: Bool) -> UIColor {
+            dark ? rgb(0x252629) : rgb(0xFAFAF8)
+        }
+
+        static func border(dark: Bool) -> UIColor {
+            dark ? rgb(0x3A3C40) : rgb(0xDEDED9)
+        }
+
+        static func primaryText(dark: Bool) -> UIColor {
+            dark ? rgb(0xECEDEF) : rgb(0x1F2023)
+        }
+
         static func highlightFill(dark: Bool) -> UIColor {
             dark ? rgb(0x33434D) : rgb(0xE4EDF1)
         }
@@ -120,6 +148,19 @@ final class KeyboardViewController: UIInputViewController, UICollectionViewDataS
 
         static func secondaryText(dark: Bool) -> UIColor {
             dark ? rgb(0x9A9DA3) : rgb(0x6E7076)
+        }
+
+        static func tertiaryText(dark: Bool) -> UIColor {
+            dark ? rgb(0x7E8187) : rgb(0x85878D)
+        }
+
+        static func accent(dark: Bool) -> UIColor {
+            dark ? rgb(0x86B6CF) : rgb(0x2F6B8A)
+        }
+
+        /// Low-contrast muted label color tuned for keycap backgrounds.
+        static func keycapHintText(dark: Bool) -> UIColor {
+            dark ? rgb(0xC2C5CB) : rgb(0x85878D)
         }
 
         private static func rgb(_ hex: UInt32) -> UIColor {
@@ -168,6 +209,8 @@ final class KeyboardViewController: UIInputViewController, UICollectionViewDataS
         static var keyHeight: CGFloat { isPad ? 70 : 43 }
         static var utilityKeyHeight: CGFloat { isPad ? 70 : 43 }
         static var suggestionHeight: CGFloat { isPad ? 28 : 32 }
+        static var clipboardCapsuleHeight: CGFloat { isPad ? 34 : 32 }
+        static var clipboardCapsuleExtraHeight: CGFloat { clipboardCapsuleHeight + suggestionToKeysSpacing }
         static var keyCornerRadius: CGFloat { isPad ? 10 : 8 }
         static var contentHeight: CGFloat {
             guard isPad else { return 247 }
@@ -180,6 +223,7 @@ final class KeyboardViewController: UIInputViewController, UICollectionViewDataS
     /// Gives the keyboard host a stable size before it lays out the extension's content.
     private final class SelfSizingInputView: UIInputView {
         weak var keyboardRows: KeyboardRowsStack?
+        var preferredHeight: CGFloat = Metrics.inputViewHeight
 
         override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
             guard isUserInteractionEnabled, !isHidden, alpha > 0.01,
@@ -193,17 +237,17 @@ final class KeyboardViewController: UIInputViewController, UICollectionViewDataS
 
 
         override var intrinsicContentSize: CGSize {
-            CGSize(width: UIView.noIntrinsicMetric, height: Metrics.inputViewHeight)
+            CGSize(width: UIView.noIntrinsicMetric, height: preferredHeight)
         }
 
         override func sizeThatFits(_ size: CGSize) -> CGSize {
             let fittingWidth = size.width > 0 ? size.width : frame.width
-            return CGSize(width: fittingWidth, height: Metrics.inputViewHeight)
+            return CGSize(width: fittingWidth, height: preferredHeight)
         }
 
         override func systemLayoutSizeFitting(_ targetSize: CGSize) -> CGSize {
             let fittedSize = super.systemLayoutSizeFitting(targetSize)
-            return CGSize(width: fittedSize.width, height: Metrics.inputViewHeight)
+            return CGSize(width: fittedSize.width, height: preferredHeight)
         }
 
         override func systemLayoutSizeFitting(
@@ -216,7 +260,7 @@ final class KeyboardViewController: UIInputViewController, UICollectionViewDataS
                 withHorizontalFittingPriority: horizontalFittingPriority,
                 verticalFittingPriority: verticalFittingPriority
             )
-            return CGSize(width: fittedSize.width, height: Metrics.inputViewHeight)
+            return CGSize(width: fittedSize.width, height: preferredHeight)
         }
 
         init() {
@@ -305,9 +349,90 @@ final class KeyboardViewController: UIInputViewController, UICollectionViewDataS
     }
 
     /// Provides native-style immediate pressed appearance while the controller
-    /// handles haptics through the button's `.touchDown` control event.
+    /// handles haptics through the button's `.touchDown` control event, plus
+    /// optional touch callbacks (spacebar trackpad / backspace swipe) and a
+    /// corner hint label for Xiaohe double-pinyin keys.
     private final class KeyboardButton: UIButton {
         private var restingTransform = CGAffineTransform.identity
+        private var hintLabel: UILabel?
+        var keyIdentifier: String?
+        var alignsTitleForCornerHints = false {
+            didSet {
+                if alignsTitleForCornerHints != oldValue {
+                    setNeedsLayout()
+                }
+            }
+        }
+        var onTouchesBegan: ((UITouch) -> Void)?
+        var onTouchesMoved: ((UITouch) -> Void)?
+        var onTouchesEnded: ((UITouch) -> Void)?
+        var onTouchesCancelled: ((UITouch) -> Void)?
+
+        var showsCornerHint: Bool {
+            guard let hintLabel else { return false }
+            return !hintLabel.isHidden && !(hintLabel.text?.isEmpty ?? true)
+        }
+
+        var cornerHintText: String? {
+            showsCornerHint ? hintLabel?.text : nil
+        }
+
+        func setCornerHint(_ text: String?, color: UIColor, isPad: Bool) {
+            guard let text, !text.isEmpty else {
+                if hintLabel?.isHidden == false {
+                    hintLabel?.isHidden = true
+                    setNeedsLayout()
+                }
+                return
+            }
+            let label: UILabel
+            if let existing = hintLabel {
+                label = existing
+            } else {
+                let created = UILabel()
+                created.isUserInteractionEnabled = false
+                created.isAccessibilityElement = false
+                created.textAlignment = .right
+                created.numberOfLines = 1
+                created.lineBreakMode = .byClipping
+                created.adjustsFontSizeToFitWidth = true
+                created.minimumScaleFactor = 0.62
+                created.translatesAutoresizingMaskIntoConstraints = false
+                addSubview(created)
+                let topInset: CGFloat = isPad ? 4 : 2
+                let sideInset: CGFloat = isPad ? 4 : 2
+                let trailingInset: CGFloat = isPad ? -5 : -2.5
+                NSLayoutConstraint.activate([
+                    created.topAnchor.constraint(equalTo: topAnchor, constant: topInset),
+                    created.leadingAnchor.constraint(equalTo: leadingAnchor, constant: sideInset),
+                    created.trailingAnchor.constraint(equalTo: trailingAnchor, constant: trailingInset)
+                ])
+                hintLabel = created
+                label = created
+            }
+            label.font = .systemFont(ofSize: isPad ? 11 : 8.5, weight: .regular)
+            label.text = text
+            label.textColor = color
+            let wasHidden = label.isHidden
+            label.isHidden = false
+            if wasHidden { setNeedsLayout() }
+        }
+
+        func updateCornerHintColor(_ color: UIColor) {
+            hintLabel?.textColor = color
+        }
+
+        func resetPressedAppearance() {
+            setPressedAppearance(false)
+        }
+
+        override func layoutSubviews() {
+            super.layoutSubviews()
+            if (showsCornerHint || alignsTitleForCornerHints), let titleLabel {
+                let offset: CGFloat = bounds.height >= 60 ? 4.5 : 3.5
+                titleLabel.frame.origin.y += offset
+            }
+        }
 
         override func point(inside point: CGPoint, with event: UIEvent?) -> Bool {
             var ancestor = superview
@@ -324,14 +449,32 @@ final class KeyboardViewController: UIInputViewController, UICollectionViewDataS
             super.touchesBegan(touches, with: event)
             restingTransform = transform
             setPressedAppearance(true)
+            if let touch = touches.first {
+                onTouchesBegan?(touch)
+            }
+        }
+
+        override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent?) {
+            super.touchesMoved(touches, with: event)
+            if let touch = touches.first {
+                onTouchesMoved?(touch)
+            }
         }
 
         override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) {
+            // Deliver touch end before super triggers `.touchUpInside` so gesture
+            // handlers can suppress normal tap actions cleanly.
+            if let touch = touches.first {
+                onTouchesEnded?(touch)
+            }
             super.touchesEnded(touches, with: event)
             setPressedAppearance(false)
         }
 
         override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent?) {
+            if let touch = touches.first {
+                onTouchesCancelled?(touch)
+            }
             super.touchesCancelled(touches, with: event)
             setPressedAppearance(false)
         }
@@ -373,8 +516,26 @@ final class KeyboardViewController: UIInputViewController, UICollectionViewDataS
     private var startupTask: Task<Void, Never>?
     private var hostPresentationVisible = false
     private var keyFeedbackGenerator: UIImpactFeedbackGenerator?
+    private var selectionFeedbackGenerator: UISelectionFeedbackGenerator?
     private var backspaceRepeatTimer: Timer?
     private var backspaceHandledOnTouchDown = false
+    private var spaceTrackpadState = SpacebarTrackpadStateMachine()
+    private var spaceTrackpadConsumedTouch = false
+    private var backspaceSwipeState = BackspaceSwipeStateMachine()
+    private var backspaceSwipeConsumedTouch = false
+    private var showDoublePinyinHintsPreference = KeyboardSharedPreferences.defaultShowDoublePinyinHints
+    private var clipboardCapsuleEnabledPreference = KeyboardSharedPreferences.defaultClipboardCapsuleEnabled
+    private var activeSchema: FengYuSchema = .flypy
+    /// In-memory only: tracks the last seen `UIPasteboard.general.changeCount`
+    /// for this extension process so unchanged pasteboard content is never re-read.
+    private static var processObservedPasteboardChangeCount: Int?
+    private var clipboardStateMachine = ClipboardCapsuleStateMachine(
+        autoDismissDuration: 14.0,
+        initialObservedChangeCount: KeyboardViewController.processObservedPasteboardChangeCount
+    )
+    private var clipboardAutoDismissTimer: Timer?
+    private var isClipboardCapsuleVisible = false
+    private var rootStackHeightConstraint: NSLayoutConstraint?
     private var appliedDarkAppearance: Bool?
     private var customWordsRefreshTimer: Timer?
     private var hasActiveEngineComposition = false
@@ -404,9 +565,20 @@ final class KeyboardViewController: UIInputViewController, UICollectionViewDataS
 
     private let rootStack = UIStackView()
     private let keyboardBackdrop = UIView()
+    private let clipboardCapsuleContainer = UIView()
+    private let clipboardCapsulePill = UIView()
+    private let clipboardPasteButton = UIButton(type: .custom)
+    private let clipboardIconView = UIImageView()
+    private let clipboardBadgeLabel = UILabel()
+    private let clipboardPreviewLabel = UILabel()
+    private let clipboardDividerView = UIView()
+    private let clipboardDismissButton = UIButton(type: .system)
     private let keyboardRowsStack = KeyboardRowsStack()
     private let suggestionBar = UIStackView()
     private let compositionLabel = UILabel()
+    private let spaceTrackpadLabel = UILabel()
+    private weak var spaceButton: KeyboardButton?
+    private var letterKeyButtons = [KeyboardButton]()
     private let suggestionCollectionView: UICollectionView = {
         let layout = UICollectionViewFlowLayout()
         layout.scrollDirection = .horizontal
@@ -473,10 +645,22 @@ final class KeyboardViewController: UIInputViewController, UICollectionViewDataS
         startEngine()
     }
 
+    private var extraCapsuleHeight: CGFloat {
+        isClipboardCapsuleVisible ? Metrics.clipboardCapsuleExtraHeight : 0
+    }
+
+    private var currentContentHeight: CGFloat {
+        Metrics.contentHeight + extraCapsuleHeight
+    }
+
+    private var currentInputViewHeight: CGFloat {
+        Metrics.inputViewHeight + extraCapsuleHeight
+    }
+
     override func viewWillLayoutSubviews() {
         let width = view.bounds.width
         if width > 0 {
-            preferredContentSize = CGSize(width: width, height: Metrics.inputViewHeight)
+            preferredContentSize = CGSize(width: width, height: currentInputViewHeight)
         }
         super.viewWillLayoutSubviews()
     }
@@ -497,7 +681,12 @@ final class KeyboardViewController: UIInputViewController, UICollectionViewDataS
         view.setNeedsLayout()
         #if !CANDIDATE_UI_TEST
         usesInlineComposition = KeyboardPreferences.inlineComposition
+        showDoublePinyinHintsPreference = KeyboardPreferences.showDoublePinyinHints
+        clipboardCapsuleEnabledPreference = KeyboardPreferences.clipboardCapsuleEnabled
+        activeSchema = FengYuSchema(rawValue: KeyboardPreferences.selectedSchemaIdentifier) ?? .flypy
         #endif
+        updateDoublePinyinHintsVisibility()
+        checkPasteboardForCapsule()
         startEngine()
     }
 
@@ -523,12 +712,19 @@ final class KeyboardViewController: UIInputViewController, UICollectionViewDataS
             }
         }
         keyFeedbackGenerator?.prepare()
+        selectionFeedbackGenerator?.prepare()
     }
 
     override func viewWillDisappear(_ animated: Bool) {
         customWordsRefreshTimer?.invalidate()
         customWordsRefreshTimer = nil
         stopRepeatingBackspace()
+        spaceTrackpadState.cancel()
+        spaceTrackpadConsumedTouch = false
+        setSpaceTrackpadVisualActive(false)
+        backspaceSwipeState.cancel()
+        backspaceSwipeConsumedTouch = false
+        dismissClipboardCapsule()
         cancelLocalComposition()
         lastCommittedWord = nil
         learnedPredictions?.flush()
@@ -576,12 +772,16 @@ final class KeyboardViewController: UIInputViewController, UICollectionViewDataS
             finishHostSettling()
             return
         }
-        guard !markedComposition.isEmpty else { return }
-        if ProcessInfo.processInfo.systemUptime < ignoresHostEchoUntil {
-            ignoresHostEchoUntil = 0
-            return
+        if !markedComposition.isEmpty {
+            if ProcessInfo.processInfo.systemUptime < ignoresHostEchoUntil {
+                ignoresHostEchoUntil = 0
+                return
+            }
+            cancelLocalComposition()
         }
-        cancelLocalComposition()
+        if !hasActiveEngineComposition {
+            checkPasteboardForCapsule()
+        }
     }
 
     private func startEngine() {
@@ -636,6 +836,8 @@ final class KeyboardViewController: UIInputViewController, UICollectionViewDataS
         let schemaIdentifier = configuration.schema.rawValue
         let paths = configuration.paths
         let schema = configuration.schema
+        activeSchema = schema
+        updateDoublePinyinHintsVisibility()
         guard requestedSchemaIdentifier != schemaIdentifier
             || requestedUserData != paths.userData
             || requestedCustomWords != paths.customWords else { return }
@@ -786,7 +988,10 @@ final class KeyboardViewController: UIInputViewController, UICollectionViewDataS
         try verifyInlineComposition()
         try verifyPredictions()
         try verifyLearnedPredictions()
-        return "PASS collection: \(count) items, \(created) additional cells, \(rounds) scroll batches, selection 6/33/last, stale batch rejected, query reset, local and inline composition, predictions, learned predictions"
+        try verifySpacebarTrackpadAndBackspaceSwipe()
+        try verifyXiaoheKeycapHints()
+        try verifyClipboardCapsule()
+        return "PASS collection: \(count) items, \(created) additional cells, \(rounds) scroll batches, selection 6/33/last, stale batch rejected, query reset, local and inline composition, predictions, learned predictions, trackpad/swipe, keycap hints, clipboard capsule"
     }
 
     private func typeTestCode(_ text: String) {
@@ -1123,6 +1328,132 @@ final class KeyboardViewController: UIInputViewController, UICollectionViewDataS
         try check(proxy.textBeforeCaret.hasSuffix("比如比如" + next.text) == true
             && proxy.markedText == nil, "fast typing")
     }
+
+    private func verifySpacebarTrackpadAndBackspaceSwipe() throws {
+        func check(_ condition: Bool, _ step: String) throws {
+            guard condition else { throw InputEngineError.smokeAssertion("gesture \(step)") }
+        }
+        usesInlineComposition = true
+        let proxy = TouchTestDocumentProxy(text: "abcdef", cursor: 6)
+        testDocumentProxy = proxy
+        defer {
+            testDocumentProxy = nil
+            usesInlineComposition = false
+        }
+        session?.clearComposition()
+        hasActiveEngineComposition = false
+        updateCompositionDisplay("")
+
+        // Spacebar cursor trackpad moves caret cleanly and suppresses space insertion.
+        spaceTrackpadConsumedTouch = false
+        spaceTrackpadState.begin(x: 150, y: 20, canActivate: !hasActiveEngineComposition && !isHostSettling)
+        let firstMove = spaceTrackpadState.move(x: 135, y: 20)
+        try check(firstMove.didActivate && firstMove.characterSteps == -1, "trackpad activate left")
+        stepCursor(by: firstMove.characterSteps)
+        let secondMove = spaceTrackpadState.move(x: 124, y: 20)
+        try check(secondMove.characterSteps == -1, "trackpad step left")
+        stepCursor(by: secondMove.characterSteps)
+        spaceTrackpadConsumedTouch = spaceTrackpadState.end()
+        try check(spaceTrackpadConsumedTouch, "trackpad consumed touch")
+        space()
+        try check(proxy.text == "abcdef" && proxy.textBeforeCaret == "abcd", "trackpad suppressed space & moved caret")
+
+        // Backspace swipe-left clears inline composing buffer in one shot.
+        typeTestCode("nih")
+        try check(hasActiveEngineComposition && proxy.markedText == "nih", "composing active before swipe")
+        backspaceSwipeState.begin(x: 340, y: 120, isComposing: hasActiveEngineComposition)
+        let action = backspaceSwipeState.move(x: 310, y: 122, isComposing: hasActiveEngineComposition)
+        try check(action == .clearComposing, "swipe left detected while composing")
+        handleBackspaceSwipeLeftClear()
+        backspaceSwipeConsumedTouch = backspaceSwipeState.end()
+        finishBackspace(UIButton())
+        settleHost()
+        try check(!hasActiveEngineComposition && proxy.markedText == nil && proxy.text == "abcdef",
+                  "swipe left cleared composing without deleting host text")
+
+        // Backspace swipe-left while NOT composing must not clear host text.
+        backspaceSwipeState.begin(x: 340, y: 120, isComposing: hasActiveEngineComposition)
+        let idleAction = backspaceSwipeState.move(x: 300, y: 120, isComposing: hasActiveEngineComposition)
+        try check(idleAction == .none && proxy.text == "abcdef", "no swipe clear when idle")
+        backspaceSwipeState.cancel()
+    }
+
+    private func verifyXiaoheKeycapHints() throws {
+        func check(_ condition: Bool, _ step: String) throws {
+            guard condition else { throw InputEngineError.smokeAssertion("hints \(step)") }
+        }
+        let savedSchema = activeSchema
+        let savedEnabled = showDoublePinyinHintsPreference
+        defer {
+            activeSchema = savedSchema
+            showDoublePinyinHintsPreference = savedEnabled
+            if session?.option("ascii_mode") == true {
+                _ = session?.setOption("ascii_mode", enabled: false)
+            }
+            layoutMode = .letters
+            isShifted = false
+            rebuildCharacterRows()
+        }
+        activeSchema = .flypy
+        showDoublePinyinHintsPreference = true
+        layoutMode = .letters
+        isShifted = false
+        _ = session?.setOption("ascii_mode", enabled: false)
+        rebuildCharacterRows()
+        let keyMap = Dictionary(uniqueKeysWithValues: letterKeyButtons.compactMap { button in
+            button.keyIdentifier.map { ($0, button) }
+        })
+        try check(keyMap["q"]?.cornerHintText == "iu", "q hint")
+        try check(keyMap["v"]?.cornerHintText == "zh·ui", "v hint")
+        try check(keyMap["u"]?.cornerHintText == "sh", "u hint")
+        try check(keyMap["i"]?.cornerHintText == "ch", "i hint")
+        try check(keyMap["l"]?.cornerHintText == "iang·uang", "l hint")
+        try check(keyMap["a"]?.cornerHintText == nil && keyMap["e"]?.cornerHintText == nil, "a/e empty")
+
+        // Switching to Full Pinyin hides hints immediately.
+        activeSchema = .fullPinyin
+        updateDoublePinyinHintsVisibility()
+        try check(letterKeyButtons.allSatisfy { !$0.showsCornerHint }, "hidden in fullPinyin")
+
+        // Switching back to Xiaohe Phonetic restores hints, then ASCII hides them immediately.
+        activeSchema = .flypyPhonetic
+        updateDoublePinyinHintsVisibility()
+        try check(keyMap["q"]?.showsCornerHint == true, "shown in flypyPhonetic")
+        _ = session?.setOption("ascii_mode", enabled: true)
+        updateDoublePinyinHintsVisibility()
+        try check(letterKeyButtons.allSatisfy { !$0.showsCornerHint }, "hidden in ASCII mode")
+
+        // Turning off preference hides hints.
+        _ = session?.setOption("ascii_mode", enabled: false)
+        showDoublePinyinHintsPreference = false
+        updateDoublePinyinHintsVisibility()
+        try check(letterKeyButtons.allSatisfy { !$0.showsCornerHint }, "hidden when toggle OFF")
+    }
+
+    private func verifyClipboardCapsule() throws {
+        func check(_ condition: Bool, _ step: String) throws {
+            guard condition else { throw InputEngineError.smokeAssertion("clipboard \(step)") }
+        }
+        let proxy = TouchTestDocumentProxy()
+        testDocumentProxy = proxy
+        defer {
+            dismissClipboardCapsule()
+            testDocumentProxy = nil
+        }
+
+        presentClipboardCapsule(rawText: "【风语】您的验证码为 839201，5分钟内有效")
+        try check(isClipboardCapsuleVisible && !clipboardCapsuleContainer.isHidden, "capsule visible")
+        try check(clipboardBadgeLabel.text == "验证码" && clipboardPreviewLabel.text == "839201", "otp badge & preview")
+        pasteClipboardCapsule()
+        try check(proxy.text == "839201", "pasted otp")
+        try check(!isClipboardCapsuleVisible && clipboardStateMachine.activeItem == nil, "wiped immediately after paste")
+
+        // Typing dismisses capsule and wipes memory.
+        presentClipboardCapsule(rawText: "https://example.com/docs/windwhisper")
+        try check(isClipboardCapsuleVisible && clipboardBadgeLabel.text == "链接", "url capsule visible")
+        insertPunctuation("，")
+        try check(!isClipboardCapsuleVisible && clipboardStateMachine.activeItem == nil, "wiped when user types")
+    }
     #endif
 
     private func showStartupError(_ description: String) {
@@ -1149,19 +1480,23 @@ final class KeyboardViewController: UIInputViewController, UICollectionViewDataS
         rootStack.spacing = Metrics.suggestionToKeysSpacing
         rootStack.translatesAutoresizingMaskIntoConstraints = false
 
+        configureClipboardCapsule()
         configureSuggestionBar()
         configureKeyboardRows()
+        rootStack.addArrangedSubview(clipboardCapsuleContainer)
         rootStack.addArrangedSubview(suggestionBar)
         rootStack.addArrangedSubview(keyboardRowsStack)
 
         view.addSubview(rootStack)
         keyboardRowsStack.touchSurface = view
         (view as? SelfSizingInputView)?.keyboardRows = keyboardRowsStack
+        let heightConstraint = rootStack.heightAnchor.constraint(equalToConstant: currentContentHeight)
+        rootStackHeightConstraint = heightConstraint
         NSLayoutConstraint.activate([
             rootStack.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: Metrics.horizontalInset),
             rootStack.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -Metrics.horizontalInset),
             rootStack.bottomAnchor.constraint(equalTo: view.bottomAnchor, constant: -4),
-            rootStack.heightAnchor.constraint(equalToConstant: Metrics.contentHeight)
+            heightConstraint
         ])
 
         applyColors()
@@ -1175,7 +1510,7 @@ final class KeyboardViewController: UIInputViewController, UICollectionViewDataS
         // change. Keep the extension hidden until UIKit reaches the compact
         // keyboard frame, while allowing legitimate nearby heights (for
         // example iPad keyboard variants) to remain visible.
-        let isTransientExpandedFrame = hostHeight > Metrics.inputViewHeight + 100
+        let isTransientExpandedFrame = hostHeight > currentInputViewHeight + 100
         let shouldBeVisible = view.window != nil
             && view.bounds.width > 0
             && hostHeight >= Metrics.contentHeight
@@ -1195,6 +1530,193 @@ final class KeyboardViewController: UIInputViewController, UICollectionViewDataS
         rootStack.layer.opacity = shouldBeVisible ? 1 : 0
         keyboardBackdrop.layer.opacity = shouldBeVisible ? 1 : 0
         CATransaction.commit()
+    }
+
+    private func configureClipboardCapsule() {
+        clipboardCapsuleContainer.isHidden = true
+        clipboardCapsuleContainer.translatesAutoresizingMaskIntoConstraints = false
+        clipboardCapsuleContainer.heightAnchor.constraint(
+            equalToConstant: Metrics.clipboardCapsuleHeight
+        ).isActive = true
+
+        clipboardCapsulePill.translatesAutoresizingMaskIntoConstraints = false
+        clipboardCapsulePill.layer.cornerRadius = Metrics.clipboardCapsuleHeight / 2
+        clipboardCapsulePill.layer.cornerCurve = .continuous
+        clipboardCapsulePill.clipsToBounds = true
+        clipboardCapsuleContainer.addSubview(clipboardCapsulePill)
+
+        clipboardPasteButton.translatesAutoresizingMaskIntoConstraints = false
+        clipboardPasteButton.accessibilityIdentifier = "clipboardCapsulePaste"
+        clipboardPasteButton.addTarget(self, action: #selector(pasteClipboardCapsule), for: .touchUpInside)
+
+        let pasteContent = UIStackView()
+        pasteContent.axis = .horizontal
+        pasteContent.alignment = .center
+        pasteContent.spacing = 5
+        pasteContent.isUserInteractionEnabled = false
+        pasteContent.translatesAutoresizingMaskIntoConstraints = false
+
+        clipboardIconView.contentMode = .scaleAspectFit
+        clipboardIconView.isUserInteractionEnabled = false
+        clipboardIconView.setContentHuggingPriority(.required, for: .horizontal)
+        clipboardIconView.setContentCompressionResistancePriority(.required, for: .horizontal)
+
+        clipboardBadgeLabel.font = .systemFont(ofSize: 12, weight: .medium)
+        clipboardBadgeLabel.isUserInteractionEnabled = false
+        clipboardBadgeLabel.setContentHuggingPriority(.required, for: .horizontal)
+        clipboardBadgeLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
+
+        clipboardPreviewLabel.font = .systemFont(ofSize: 14, weight: .regular)
+        clipboardPreviewLabel.lineBreakMode = .byTruncatingTail
+        clipboardPreviewLabel.isUserInteractionEnabled = false
+        clipboardPreviewLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+
+        pasteContent.addArrangedSubview(clipboardIconView)
+        pasteContent.addArrangedSubview(clipboardBadgeLabel)
+        pasteContent.addArrangedSubview(clipboardPreviewLabel)
+        clipboardPasteButton.addSubview(pasteContent)
+
+        clipboardDividerView.translatesAutoresizingMaskIntoConstraints = false
+        clipboardDividerView.isUserInteractionEnabled = false
+
+        let dismissConfig = UIImage.SymbolConfiguration(pointSize: 11, weight: .medium)
+        clipboardDismissButton.setImage(UIImage(systemName: "xmark", withConfiguration: dismissConfig), for: .normal)
+        clipboardDismissButton.accessibilityLabel = "关闭剪贴板提示"
+        clipboardDismissButton.accessibilityIdentifier = "clipboardCapsuleDismiss"
+        clipboardDismissButton.translatesAutoresizingMaskIntoConstraints = false
+        clipboardDismissButton.addTarget(self, action: #selector(dismissClipboardCapsule), for: .touchUpInside)
+
+        clipboardCapsulePill.addSubview(clipboardPasteButton)
+        clipboardCapsulePill.addSubview(clipboardDividerView)
+        clipboardCapsulePill.addSubview(clipboardDismissButton)
+
+        NSLayoutConstraint.activate([
+            clipboardCapsulePill.centerXAnchor.constraint(equalTo: clipboardCapsuleContainer.centerXAnchor),
+            clipboardCapsulePill.topAnchor.constraint(equalTo: clipboardCapsuleContainer.topAnchor),
+            clipboardCapsulePill.bottomAnchor.constraint(equalTo: clipboardCapsuleContainer.bottomAnchor),
+            clipboardCapsulePill.leadingAnchor.constraint(greaterThanOrEqualTo: clipboardCapsuleContainer.leadingAnchor, constant: 4),
+            clipboardCapsulePill.trailingAnchor.constraint(lessThanOrEqualTo: clipboardCapsuleContainer.trailingAnchor, constant: -4),
+
+            clipboardPasteButton.leadingAnchor.constraint(equalTo: clipboardCapsulePill.leadingAnchor),
+            clipboardPasteButton.topAnchor.constraint(equalTo: clipboardCapsulePill.topAnchor),
+            clipboardPasteButton.bottomAnchor.constraint(equalTo: clipboardCapsulePill.bottomAnchor),
+
+            pasteContent.leadingAnchor.constraint(equalTo: clipboardPasteButton.leadingAnchor, constant: 11),
+            pasteContent.trailingAnchor.constraint(equalTo: clipboardPasteButton.trailingAnchor, constant: -9),
+            pasteContent.centerYAnchor.constraint(equalTo: clipboardPasteButton.centerYAnchor),
+
+            clipboardDividerView.leadingAnchor.constraint(equalTo: clipboardPasteButton.trailingAnchor),
+            clipboardDividerView.centerYAnchor.constraint(equalTo: clipboardCapsulePill.centerYAnchor),
+            clipboardDividerView.widthAnchor.constraint(equalToConstant: 0.5),
+            clipboardDividerView.heightAnchor.constraint(equalToConstant: 14),
+
+            clipboardDismissButton.leadingAnchor.constraint(equalTo: clipboardDividerView.trailingAnchor),
+            clipboardDismissButton.trailingAnchor.constraint(equalTo: clipboardCapsulePill.trailingAnchor),
+            clipboardDismissButton.topAnchor.constraint(equalTo: clipboardCapsulePill.topAnchor),
+            clipboardDismissButton.bottomAnchor.constraint(equalTo: clipboardCapsulePill.bottomAnchor),
+            clipboardDismissButton.widthAnchor.constraint(equalToConstant: 32)
+        ])
+
+        applyClipboardCapsuleColors(dark: usesDarkAppearance)
+    }
+
+    private func applyClipboardCapsuleColors(dark: Bool) {
+        clipboardCapsulePill.backgroundColor = KeyboardPalette.surface(dark: dark)
+        let highContrast = UIAccessibility.isDarkerSystemColorsEnabled
+        clipboardCapsulePill.layer.borderColor = (highContrast ? UIColor.separator : KeyboardPalette.border(dark: dark)).cgColor
+        clipboardCapsulePill.layer.borderWidth = highContrast ? 1.5 : 0.5
+        let accent = KeyboardPalette.accent(dark: dark)
+        clipboardIconView.tintColor = accent
+        clipboardBadgeLabel.textColor = accent
+        clipboardPreviewLabel.textColor = KeyboardPalette.primaryText(dark: dark)
+        clipboardDividerView.backgroundColor = KeyboardPalette.border(dark: dark)
+        clipboardDismissButton.tintColor = KeyboardPalette.tertiaryText(dark: dark)
+    }
+
+    private func checkPasteboardForCapsule() {
+        #if CANDIDATE_UI_TEST
+        return
+        #else
+        guard clipboardCapsuleEnabledPreference, hasFullAccess else {
+            dismissClipboardCapsule()
+            return
+        }
+        let pasteboard = UIPasteboard.general
+        let shouldRead = clipboardStateMachine.shouldReadPasteboard(
+            changeCount: pasteboard.changeCount,
+            hasFullAccess: hasFullAccess,
+            hasStrings: pasteboard.hasStrings,
+            isEnabled: clipboardCapsuleEnabledPreference
+        )
+        Self.processObservedPasteboardChangeCount = clipboardStateMachine.lastObservedChangeCount
+        guard shouldRead else { return }
+        // Read UIPasteboard.general.string at most once per advanced changeCount.
+        presentClipboardCapsule(rawText: pasteboard.string)
+        #endif
+    }
+
+    private func presentClipboardCapsule(rawText: String?) {
+        let now = ProcessInfo.processInfo.systemUptime
+        guard let item = clipboardStateMachine.present(rawClipboardText: rawText, now: now) else {
+            dismissClipboardCapsule()
+            return
+        }
+        let iconConfig = UIImage.SymbolConfiguration(pointSize: 12, weight: .medium)
+        clipboardIconView.image = UIImage(systemName: item.kind.symbolName, withConfiguration: iconConfig)
+        clipboardBadgeLabel.text = item.kind.badgeTitle
+        clipboardPreviewLabel.font = item.kind == .verificationCode
+            ? .monospacedDigitSystemFont(ofSize: 14, weight: .medium)
+            : .systemFont(ofSize: 14, weight: .regular)
+        clipboardPreviewLabel.text = item.previewText
+        clipboardPasteButton.accessibilityLabel = "粘贴\(item.kind.badgeTitle) \(item.previewText)"
+        applyClipboardCapsuleColors(dark: usesDarkAppearance)
+        setClipboardCapsuleVisible(true)
+        scheduleClipboardAutoDismiss()
+    }
+
+    private func setClipboardCapsuleVisible(_ visible: Bool) {
+        guard visible != isClipboardCapsuleVisible else { return }
+        isClipboardCapsuleVisible = visible
+        clipboardCapsuleContainer.isHidden = !visible
+        rootStackHeightConstraint?.constant = currentContentHeight
+        (inputView as? SelfSizingInputView)?.preferredHeight = currentInputViewHeight
+        if view.bounds.width > 0 {
+            preferredContentSize = CGSize(width: view.bounds.width, height: currentInputViewHeight)
+        }
+        inputView?.invalidateIntrinsicContentSize()
+        view.setNeedsLayout()
+    }
+
+    private func scheduleClipboardAutoDismiss() {
+        clipboardAutoDismissTimer?.invalidate()
+        let duration = clipboardStateMachine.autoDismissDuration
+        clipboardAutoDismissTimer = Timer.scheduledTimer(withTimeInterval: duration, repeats: false) { [weak self] _ in
+            MainActor.assumeIsolated {
+                self?.dismissClipboardCapsule()
+            }
+        }
+    }
+
+    @objc private func pasteClipboardCapsule() {
+        // Strict privacy invariant: wipe in-memory clipboard state immediately on tap.
+        guard let text = clipboardStateMachine.consumeForPaste() else {
+            dismissClipboardCapsule()
+            return
+        }
+        dismissClipboardCapsule()
+        playKeyFeedback()
+        if hasActiveEngineComposition {
+            clearComposingBuffer()
+        }
+        textDocumentProxy.insertText(text)
+        endPredictions()
+    }
+
+    @objc private func dismissClipboardCapsule() {
+        clipboardAutoDismissTimer?.invalidate()
+        clipboardAutoDismissTimer = nil
+        clipboardStateMachine.dismiss()
+        setClipboardCapsuleVisible(false)
     }
 
     private func configureSuggestionBar() {
@@ -1248,6 +1770,8 @@ final class KeyboardViewController: UIInputViewController, UICollectionViewDataS
             keyboardRowsStack.removeArrangedSubview($0)
             $0.removeFromSuperview()
         }
+        letterKeyButtons.removeAll(keepingCapacity: true)
+        spaceButton = nil
 
         let rows: [[String]]
         switch layoutMode {
@@ -1334,10 +1858,7 @@ final class KeyboardViewController: UIInputViewController, UICollectionViewDataS
             accessibilityLabel: "删除",
             action: #selector(finishBackspace(_:))
         )
-        backspace.addTarget(self, action: #selector(beginBackspace(_:)), for: .touchDown)
-        for event: UIControl.Event in [.touchUpOutside, .touchCancel, .touchDragExit] {
-            backspace.addTarget(self, action: #selector(stopRepeatingBackspace), for: event)
-        }
+        configureBackspaceGestures(for: backspace)
         row.addArrangedSubview(backspace)
         NSLayoutConstraint.activate([
             row.arrangedSubviews[0].widthAnchor.constraint(equalToConstant: 46),
@@ -1450,11 +1971,48 @@ final class KeyboardViewController: UIInputViewController, UICollectionViewDataS
             accessibilityLabel: "删除",
             action: #selector(finishBackspace(_:))
         )
-        backspace.addTarget(self, action: #selector(beginBackspace(_:)), for: .touchDown)
-        for event: UIControl.Event in [.touchUpOutside, .touchCancel, .touchDragExit] {
-            backspace.addTarget(self, action: #selector(stopRepeatingBackspace), for: event)
-        }
+        configureBackspaceGestures(for: backspace)
         return backspace
+    }
+
+    private func configureBackspaceGestures(for button: UIButton) {
+        button.addTarget(self, action: #selector(beginBackspace(_:)), for: .touchDown)
+        for event: UIControl.Event in [.touchUpOutside, .touchCancel, .touchDragExit] {
+            button.addTarget(self, action: #selector(stopRepeatingBackspace), for: event)
+        }
+        guard let backspace = button as? KeyboardButton else { return }
+        backspace.onTouchesBegan = { [weak self] touch in
+            guard let self else { return }
+            let point = touch.location(in: self.view)
+            self.backspaceSwipeConsumedTouch = false
+            self.backspaceSwipeState.begin(
+                x: Double(point.x),
+                y: Double(point.y),
+                isComposing: self.hasActiveEngineComposition
+            )
+        }
+        backspace.onTouchesMoved = { [weak self] touch in
+            guard let self else { return }
+            let point = touch.location(in: self.view)
+            let action = self.backspaceSwipeState.move(
+                x: Double(point.x),
+                y: Double(point.y),
+                isComposing: self.hasActiveEngineComposition
+            )
+            if action == .clearComposing {
+                self.handleBackspaceSwipeLeftClear()
+            }
+        }
+        backspace.onTouchesEnded = { [weak self] _ in
+            guard let self else { return }
+            self.backspaceSwipeConsumedTouch = self.backspaceSwipeState.end()
+        }
+        backspace.onTouchesCancelled = { [weak self] _ in
+            guard let self else { return }
+            self.backspaceSwipeState.cancel()
+            self.backspaceSwipeConsumedTouch = false
+            self.stopRepeatingBackspace()
+        }
     }
 
     private func makeUtilityRow() -> UIStackView {
@@ -1527,6 +2085,66 @@ final class KeyboardViewController: UIInputViewController, UICollectionViewDataS
 
     private func makeSpaceKey() -> UIButton {
         let space = makeActionKey("", accessibilityLabel: "空格", action: #selector(space))
+        if let spaceKey = space as? KeyboardButton {
+            spaceButton = spaceKey
+            spaceTrackpadLabel.text = "‹  移动光标  ›"
+            spaceTrackpadLabel.font = .systemFont(ofSize: 12, weight: .medium)
+            spaceTrackpadLabel.textAlignment = .center
+            spaceTrackpadLabel.alpha = 0
+            spaceTrackpadLabel.isUserInteractionEnabled = false
+            spaceTrackpadLabel.isAccessibilityElement = false
+            spaceTrackpadLabel.translatesAutoresizingMaskIntoConstraints = false
+            spaceTrackpadLabel.removeFromSuperview()
+            spaceKey.addSubview(spaceTrackpadLabel)
+            NSLayoutConstraint.activate([
+                spaceTrackpadLabel.centerXAnchor.constraint(equalTo: spaceKey.centerXAnchor),
+                spaceTrackpadLabel.centerYAnchor.constraint(equalTo: spaceKey.centerYAnchor)
+            ])
+            spaceKey.onTouchesBegan = { [weak self] touch in
+                guard let self else { return }
+                let point = touch.location(in: self.view)
+                self.spaceTrackpadConsumedTouch = false
+                // Only activate cursor trackpad when not actively composing so
+                // marked text in host apps is never corrupted.
+                let canActivate = !self.hasActiveEngineComposition && !self.isHostSettling
+                self.spaceTrackpadState.begin(
+                    x: Double(point.x),
+                    y: Double(point.y),
+                    canActivate: canActivate
+                )
+            }
+            spaceKey.onTouchesMoved = { [weak self] touch in
+                guard let self else { return }
+                let point = touch.location(in: self.view)
+                let update = self.spaceTrackpadState.move(
+                    x: Double(point.x),
+                    y: Double(point.y)
+                )
+                if update.didActivate {
+                    self.setSpaceTrackpadVisualActive(true)
+                    self.dismissClipboardCapsule()
+                    self.endPredictions()
+                    self.selectionFeedbackGenerator?.prepare()
+                }
+                if update.characterSteps != 0 {
+                    self.stepCursor(by: update.characterSteps)
+                }
+            }
+            spaceKey.onTouchesEnded = { [weak self] _ in
+                guard let self else { return }
+                let consumed = self.spaceTrackpadState.end()
+                self.spaceTrackpadConsumedTouch = consumed
+                if consumed {
+                    self.setSpaceTrackpadVisualActive(false)
+                }
+            }
+            spaceKey.onTouchesCancelled = { [weak self] _ in
+                guard let self else { return }
+                self.spaceTrackpadState.cancel()
+                self.spaceTrackpadConsumedTouch = false
+                self.setSpaceTrackpadVisualActive(false)
+            }
+        }
         asciiButton.removeTarget(nil, action: nil, for: .allEvents)
         asciiButton.titleLabel?.font = .systemFont(ofSize: 14, weight: .regular)
         asciiButton.accessibilityLabel = "切换中英文"
@@ -1542,6 +2160,66 @@ final class KeyboardViewController: UIInputViewController, UICollectionViewDataS
         return space
     }
 
+    private func setSpaceTrackpadVisualActive(_ active: Bool) {
+        guard let space = spaceButton else { return }
+        if active {
+            space.resetPressedAppearance()
+        }
+        let dark = usesDarkAppearance
+        let apply = {
+            space.backgroundColor = active
+                ? KeyboardPalette.highlightFill(dark: dark)
+                : self.keyBackgroundColor
+            self.spaceTrackpadLabel.textColor = KeyboardPalette.highlightText(dark: dark)
+            self.spaceTrackpadLabel.alpha = active ? 1 : 0
+            self.asciiButton.alpha = active ? 0.25 : 1
+        }
+        if UIAccessibility.isReduceMotionEnabled {
+            apply()
+        } else {
+            UIView.animate(
+                withDuration: 0.12,
+                delay: 0,
+                options: [.beginFromCurrentState, .allowUserInteraction],
+                animations: apply
+            )
+        }
+    }
+
+    private func stepCursor(by steps: Int) {
+        guard steps != 0 else { return }
+        let direction = steps > 0 ? 1 : -1
+        for _ in 0..<abs(steps) {
+            writeHost {
+                textDocumentProxy.adjustTextPosition(byCharacterOffset: direction)
+            }
+            playSelectionFeedback()
+        }
+    }
+
+    private var shouldDisplayDoublePinyinHints: Bool {
+        XiaoheKeycapHints.shouldShowHints(
+            schema: activeSchema,
+            isASCIIMode: !usesChineseSymbols,
+            isLettersLayout: layoutMode == .letters,
+            isShifted: isShifted,
+            isEnabled: showDoublePinyinHintsPreference
+        )
+    }
+
+    private func updateDoublePinyinHintsVisibility() {
+        let show = shouldDisplayDoublePinyinHints
+        let color = KeyboardPalette.keycapHintText(dark: usesDarkAppearance)
+        for button in letterKeyButtons {
+            button.alignsTitleForCornerHints = show
+            if show, let key = button.keyIdentifier, let hint = XiaoheKeycapHints.hint(for: key) {
+                button.setCornerHint(hint, color: color, isPad: Metrics.isPad)
+            } else {
+                button.setCornerHint(nil, color: color, isPad: Metrics.isPad)
+            }
+        }
+    }
+
     private func equalWidthStack() -> UIStackView {
         let stack = UIStackView()
         stack.axis = .horizontal
@@ -1553,7 +2231,20 @@ final class KeyboardViewController: UIInputViewController, UICollectionViewDataS
 
     private func makeCharacterKey(_ title: String) -> UIButton {
         let visibleTitle = isShifted && layoutMode == .letters ? title.uppercased() : title
-        return makeActionKey(visibleTitle, accessibilityLabel: visibleTitle, action: #selector(keyPressed(_:)))
+        let button = makeActionKey(visibleTitle, accessibilityLabel: visibleTitle, action: #selector(keyPressed(_:)))
+        if layoutMode == .letters, let keyButton = button as? KeyboardButton {
+            keyButton.keyIdentifier = title.lowercased()
+            letterKeyButtons.append(keyButton)
+            keyButton.alignsTitleForCornerHints = shouldDisplayDoublePinyinHints
+            if shouldDisplayDoublePinyinHints, let hint = XiaoheKeycapHints.hint(for: title) {
+                keyButton.setCornerHint(
+                    hint,
+                    color: KeyboardPalette.keycapHintText(dark: usesDarkAppearance),
+                    isPad: Metrics.isPad
+                )
+            }
+        }
+        return button
     }
 
     private func makeActionKey(_ title: String, accessibilityLabel: String, action: Selector) -> UIButton {
@@ -1632,7 +2323,9 @@ final class KeyboardViewController: UIInputViewController, UICollectionViewDataS
         compositionLabel.textColor = keyForegroundColor.withAlphaComponent(0.7)
         suggestionCollectionView.backgroundColor = .clear
         suggestionCollectionView.reloadData()
-        findButtons(in: rootStack).forEach { button in
+        applyClipboardCapsuleColors(dark: isDark)
+        let hintColor = KeyboardPalette.keycapHintText(dark: isDark)
+        findButtons(in: keyboardRowsStack).forEach { button in
             if button === asciiButton {
                 button.tintColor = keyForegroundColor
                 button.setTitleColor(keyForegroundColor, for: .normal)
@@ -1643,6 +2336,12 @@ final class KeyboardViewController: UIInputViewController, UICollectionViewDataS
             } else {
                 styleKey(button)
             }
+            if let keyButton = button as? KeyboardButton {
+                keyButton.updateCornerHintColor(hintColor)
+            }
+        }
+        if spaceTrackpadState.isActive {
+            setSpaceTrackpadVisualActive(true)
         }
     }
 
@@ -1794,6 +2493,7 @@ final class KeyboardViewController: UIInputViewController, UICollectionViewDataS
     }
 
     func collectionView(_ collectionView: UICollectionView, didSelectItemAt indexPath: IndexPath) {
+        dismissClipboardCapsule()
         switch suggestionItems[indexPath.item] {
         case .punctuation(let punctuation):
             playKeyFeedback()
@@ -1872,6 +2572,7 @@ final class KeyboardViewController: UIInputViewController, UICollectionViewDataS
     }
 
     private func insertPunctuation(_ punctuation: String) {
+        dismissClipboardCapsule()
         textDocumentProxy.insertText(punctuation)
         endPredictions()
     }
@@ -1910,6 +2611,7 @@ final class KeyboardViewController: UIInputViewController, UICollectionViewDataS
         }
 #endif
         guard let title = sender.currentTitle else { return }
+        dismissClipboardCapsule()
         guard layoutMode == .letters else {
             textDocumentProxy.insertText(title)
             endPredictions()
@@ -1947,6 +2649,11 @@ final class KeyboardViewController: UIInputViewController, UICollectionViewDataS
     }
 
     @objc private func space() {
+        if spaceTrackpadConsumedTouch {
+            spaceTrackpadConsumedTouch = false
+            return
+        }
+        dismissClipboardCapsule()
         let handled = session?.process(keyCode: 0x20) ?? false
         if !handled {
             textDocumentProxy.insertText(" ")
@@ -1958,12 +2665,21 @@ final class KeyboardViewController: UIInputViewController, UICollectionViewDataS
     @objc private func beginBackspace(_ sender: UIButton) {
         _ = sender
         stopRepeatingBackspace()
-        backspaceHandledOnTouchDown = true
-        deleteBackwardOnce()
+        dismissClipboardCapsule()
+        if hasActiveEngineComposition {
+            // Defer initial single-char deletion while composing so a leftward
+            // swipe can clear the entire composing buffer cleanly in one action.
+            backspaceHandledOnTouchDown = false
+        } else {
+            backspaceHandledOnTouchDown = true
+            deleteBackwardOnce()
+        }
 
         let timer = Timer(timeInterval: 0.055, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated {
-                self?.deleteBackwardOnce()
+                guard let self else { return }
+                self.backspaceHandledOnTouchDown = true
+                self.deleteBackwardOnce()
             }
         }
         timer.fireDate = Date().addingTimeInterval(0.22)
@@ -1973,11 +2689,29 @@ final class KeyboardViewController: UIInputViewController, UICollectionViewDataS
 
     @objc private func finishBackspace(_ sender: UIButton) {
         _ = sender
-        if !backspaceHandledOnTouchDown {
+        let consumedBySwipe = backspaceSwipeConsumedTouch
+        backspaceSwipeConsumedTouch = false
+        if !consumedBySwipe && !backspaceHandledOnTouchDown {
             deleteBackwardOnce()
         }
         stopRepeatingBackspace()
         backspaceHandledOnTouchDown = false
+    }
+
+    private func handleBackspaceSwipeLeftClear() {
+        stopRepeatingBackspace()
+        backspaceHandledOnTouchDown = true
+        guard hasActiveEngineComposition else { return }
+        clearComposingBuffer()
+        playMediumImpactFeedback()
+    }
+
+    private func clearComposingBuffer() {
+        guard hasActiveEngineComposition else { return }
+        session?.clearComposition()
+        hasActiveEngineComposition = false
+        updateCompositionDisplay("")
+        if session != nil { showQuickPunctuation() }
     }
 
     @objc private func stopRepeatingBackspace() {
@@ -1996,6 +2730,7 @@ final class KeyboardViewController: UIInputViewController, UICollectionViewDataS
     }
 
     @objc private func insertNewline() {
+        dismissClipboardCapsule()
         let handled = session?.process(keyCode: 0xFF0D) ?? false
         refresh()
         if !handled {
@@ -2049,9 +2784,26 @@ final class KeyboardViewController: UIInputViewController, UICollectionViewDataS
     private func configureKeyFeedback() {
         if #available(iOS 17.5, *) {
             keyFeedbackGenerator = UIImpactFeedbackGenerator(style: .medium, view: view)
+            selectionFeedbackGenerator = UISelectionFeedbackGenerator(view: view)
         } else {
             keyFeedbackGenerator = UIImpactFeedbackGenerator(style: .medium)
+            selectionFeedbackGenerator = UISelectionFeedbackGenerator()
         }
+        keyFeedbackGenerator?.prepare()
+        selectionFeedbackGenerator?.prepare()
+    }
+
+    private func playSelectionFeedback() {
+        let intensity = KeyboardPreferences.hapticIntensity
+        guard intensity > 0 else { return }
+        selectionFeedbackGenerator?.selectionChanged()
+        selectionFeedbackGenerator?.prepare()
+    }
+
+    private func playMediumImpactFeedback() {
+        let intensity = KeyboardPreferences.hapticIntensity
+        guard intensity > 0 else { return }
+        keyFeedbackGenerator?.impactOccurred(intensity: min(1.0, max(intensity, 0.75)))
         keyFeedbackGenerator?.prepare()
     }
 
@@ -2114,6 +2866,7 @@ final class KeyboardViewController: UIInputViewController, UICollectionViewDataS
         }
         asciiButton.setTitle(snapshot.status.isASCIIMode ? "英" : "中", for: .normal)
         asciiButton.accessibilityValue = snapshot.status.isASCIIMode ? "英文模式" : "中文模式"
+        updateDoublePinyinHintsVisibility()
 
         let composition = snapshot.composition?.text ?? ""
         hasActiveEngineComposition = !composition.isEmpty
