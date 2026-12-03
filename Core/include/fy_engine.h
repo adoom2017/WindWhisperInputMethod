@@ -34,6 +34,7 @@ typedef struct fy_snapshot {
     const fy_candidate *candidates; size_t candidate_count;
     size_t page; size_t page_count; size_t highlighted;
     int is_last_page; int is_composing; int ascii_mode;
+    size_t commit_cursor_back;
 } fy_snapshot;
 
 // Snapshot strings and candidate arrays are owned by the session and remain
@@ -56,11 +57,14 @@ FY_API int fy_session_page(fy_session *session, int delta);
 // (keys the engine passed through), so context rules such as "3." keeping a
 // half-width period still apply. An empty text clears that context.
 FY_API void fy_session_note_host_text(fy_session *session, const char *text, size_t length);
-// Options: "traditional", "full_shape" (full-width letters, digits and
-// symbols), "ascii_punct" (English instead of Chinese punctuation), and the
-// per-key Chinese forms "punct_bracket" ([ ] → 【】), "punct_angle" (< > → 《》),
-// "punct_backslash" (\ → 、), "punct_caret" (^ → ……), "punct_underscore"
-// (_ → ——), all on by default, plus "punct_yuan" ($ → ￥), off by default.
+// Options: "ascii_mode" (pass keys through to host), "traditional",
+// "full_shape" (full-width letters, digits and symbols), "ascii_punct"
+// (English instead of Chinese punctuation), "auto_pair_punct" (auto-close
+// paired Chinese quotes/brackets with commit_cursor_back = 1; off by default),
+// and the per-key Chinese forms "punct_bracket" ([ ] → 【】), "punct_angle"
+// (< > → 《》), "punct_backslash" (\ → 、), "punct_caret" (^ → ……),
+// "punct_underscore" (_ → ——), all on by default, plus "punct_yuan"
+// ($ → ￥), off by default.
 FY_API int fy_session_set_option(fy_session *session, const char *name, size_t name_len, int value);
 FY_API int fy_session_select_schema(fy_session *session, const char *schema, size_t schema_len);
 FY_API int fy_session_snapshot(fy_session *session, fy_snapshot *out);

@@ -31,9 +31,24 @@ struct StatusSnapshot: Equatable, Sendable {
 
 struct InputSnapshot: Equatable, Sendable {
     let commitText: String?
+    let commitCursorBack: Int
     let composition: CompositionSnapshot?
     let menu: MenuSnapshot
     let status: StatusSnapshot
+
+    init(
+        commitText: String?,
+        commitCursorBack: Int = 0,
+        composition: CompositionSnapshot?,
+        menu: MenuSnapshot,
+        status: StatusSnapshot
+    ) {
+        self.commitText = commitText
+        self.commitCursorBack = commitCursorBack
+        self.composition = composition
+        self.menu = menu
+        self.status = status
+    }
 }
 
 enum RangeConverter {

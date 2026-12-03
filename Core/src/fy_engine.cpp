@@ -62,10 +62,13 @@ struct fy_session {
     std::string code;
     std::string commit;
     std::string exported_commit;
+    size_t commit_cursor_back = 0;
     std::string schema = "fullPinyin";
+    bool ascii_mode = false;
     bool traditional = false;
     bool full_shape = false;
     bool ascii_punct = false;
+    bool auto_pair_punct = false;
     // Per-key Chinese forms; each can be turned off to keep the ASCII key.
     bool punct_bracket = true;
     bool punct_angle = true;
@@ -96,44 +99,72 @@ std::string full_width_character(uint32_t key) {
     return result;
 }
 
+struct PunctuationResult {
+    std::string text;
+    size_t cursor_back = 0;
+};
+
 // Chinese punctuation for writing; functional symbols such as `@ # % / $`
-// stay ASCII unless full-width characters are enabled. Empty means the key
-// should reach the host unchanged.
-std::string punctuation_text(fy_session *session, uint32_t key, uint32_t previous) {
+// stay ASCII unless full-width characters are enabled. Empty text means the
+// key should reach the host unchanged.
+PunctuationResult punctuation_result(fy_session *session, uint32_t key, uint32_t previous) {
     if (key < 0x20 || key > 0x7E) return {};
     if (!session->ascii_punct) {
-        if (previous >= '0' && previous <= '9' && (key == '.' || key == ':')) {
-            return std::string(1, static_cast<char>(key));
+        if (!session->full_shape && previous >= '0' && previous <= '9' &&
+            (key == '.' || key == ':')) {
+            return {std::string(1, static_cast<char>(key)), 0};
         }
         switch (key) {
-        case ',': return "，";
-        case '.': return "。";
-        case '?': return "？";
-        case '!': return "！";
-        case ':': return "：";
-        case ';': return "；";
-        case '(': return "（";
-        case ')': return "）";
-        case '[': if (session->punct_bracket) return "【"; break;
-        case ']': if (session->punct_bracket) return "】"; break;
-        case '<': if (session->punct_angle) return "《"; break;
-        case '>': if (session->punct_angle) return "》"; break;
-        case '\\': if (session->punct_backslash) return "、"; break;
-        case '^': if (session->punct_caret) return "……"; break;
-        case '_': if (session->punct_underscore) return "——"; break;
-        case '$': if (session->punct_yuan) return "￥"; break;
+        case ',': return {"，", 0};
+        case '.': return {"。", 0};
+        case '?': return {"？", 0};
+        case '!': return {"！", 0};
+        case ':': return {"：", 0};
+        case ';': return {"；", 0};
+        case '(':
+            if (session->auto_pair_punct) return {"（）", 1};
+            return {"（", 0};
+        case ')': return {"）", 0};
+        case '[':
+            if (session->punct_bracket) {
+                return session->auto_pair_punct
+                           ? PunctuationResult{"【】", 1}
+                           : PunctuationResult{"【", 0};
+            }
+            break;
+        case ']': if (session->punct_bracket) return {"】", 0}; break;
+        case '<':
+            if (session->punct_angle) {
+                return session->auto_pair_punct
+                           ? PunctuationResult{"《》", 1}
+                           : PunctuationResult{"《", 0};
+            }
+            break;
+        case '>': if (session->punct_angle) return {"》", 0}; break;
+        case '\\': if (session->punct_backslash) return {"、", 0}; break;
+        case '^': if (session->punct_caret) return {"……", 0}; break;
+        case '_': if (session->punct_underscore) return {"——", 0}; break;
+        case '$': if (session->punct_yuan) return {"￥", 0}; break;
         case '"':
+            if (session->auto_pair_punct) {
+                session->double_quote_open = false;
+                return {"“”", 1};
+            }
             session->double_quote_open = !session->double_quote_open;
-            return session->double_quote_open ? "“" : "”";
+            return {session->double_quote_open ? "“" : "”", 0};
         case '\'':
+            if (session->auto_pair_punct) {
+                session->single_quote_open = false;
+                return {"‘’", 1};
+            }
             session->single_quote_open = !session->single_quote_open;
-            return session->single_quote_open ? "‘" : "’";
+            return {session->single_quote_open ? "‘" : "’", 0};
         default:
             break;
         }
     }
     if (!session->full_shape) return {};
-    return full_width_character(key);
+    return {full_width_character(key), 0};
 }
 
 size_t kind_index(Entry::Kind kind) {
@@ -643,6 +674,7 @@ void fy_session_reset(fy_session *session) {
     session->code.clear();
     session->commit.clear();
     session->exported_commit.clear();
+    session->commit_cursor_back = 0;
     session->matches.clear();
     session->exported.clear();
     session->exported_comments.clear();
@@ -663,10 +695,17 @@ int fy_session_process_key(fy_session *session, uint32_t key, uint32_t modifiers
         return 0;
     }
     session->commit.clear();
+    session->commit_cursor_back = 0;
+    if (key >= 0xFFE1 && key <= 0xFFEE) {
+        return 0;
+    }
     const uint32_t previous_literal = session->previous_literal;
     session->previous_literal = 0;
 
     if ((modifiers & (kModifierControl | kModifierOption)) != 0) {
+        return 0;
+    }
+    if (session->ascii_mode) {
         return 0;
     }
     if (!session->code.empty() &&
@@ -740,17 +779,20 @@ int fy_session_process_key(fy_session *session, uint32_t key, uint32_t modifiers
                                       session->schema == "fullPinyin" &&
                                       !session->code.empty();
         if (!letter && !pinyin_separator && key != '~') {
-            if (!session->code.empty() &&
+            const bool was_composing = !session->code.empty();
+            if (was_composing &&
                 (session->matches.empty() ||
                  !fy_session_select_candidate(
                      session, session->highlighted % kPageSize))) {
                 return 0;
             }
             const std::string literal(1, static_cast<char>(key));
-            const std::string text = punctuation_text(session, key, previous_literal);
-            if (text.empty() || text == literal) session->previous_literal = key;
-            if (text.empty() && session->commit.empty()) return 0;
-            session->commit += text.empty() ? literal : text;
+            const PunctuationResult punct = punctuation_result(
+                session, key, was_composing ? 0 : previous_literal);
+            if (punct.text.empty() || punct.text == literal) session->previous_literal = key;
+            if (punct.text.empty() && session->commit.empty()) return 0;
+            session->commit += punct.text.empty() ? literal : punct.text;
+            session->commit_cursor_back = punct.cursor_back;
             return 1;
         }
         const bool shape = session->schema == "flypy" || session->schema == "flypyShape";
@@ -798,6 +840,8 @@ int fy_session_select_candidate(fy_session *session, size_t index) {
         session->schema == "flypy" ? "flypyShape" : session->schema,
         lower_ascii(session->code), selected.source_text);
     session->commit = selected.text;
+    session->commit_cursor_back = 0;
+    session->previous_literal = 0;
     session->code.clear();
     session->matches.clear();
     session->page = 0;
@@ -829,7 +873,10 @@ int fy_session_set_option(
         return 0;
     }
     const std::string option(name, name_length);
-    if (option == "traditional") {
+    if (option == "ascii_mode") {
+        session->ascii_mode = value != 0;
+        session->previous_literal = 0;
+    } else if (option == "traditional") {
         session->traditional = value != 0;
         for (Entry &entry : session->matches) {
             entry.text = display_text(entry, session->traditional);
@@ -838,6 +885,8 @@ int fy_session_set_option(
         session->full_shape = value != 0;
     } else if (option == "ascii_punct") {
         session->ascii_punct = value != 0;
+    } else if (option == "auto_pair_punct") {
+        session->auto_pair_punct = value != 0;
     } else if (option == "punct_bracket") {
         session->punct_bracket = value != 0;
     } else if (option == "punct_angle") {
@@ -880,6 +929,8 @@ int fy_session_snapshot(fy_session *session, fy_snapshot *out) {
     session->commit.clear();
     out->commit = session->exported_commit.data();
     out->commit_len = session->exported_commit.size();
+    out->commit_cursor_back = session->commit_cursor_back;
+    session->commit_cursor_back = 0;
     out->composition = session->code.data();
     out->composition_len = session->code.size();
     out->cursor = session->code.size();
@@ -888,6 +939,7 @@ int fy_session_snapshot(fy_session *session, fy_snapshot *out) {
     out->page_count = (session->matches.size() + kPageSize - 1) / kPageSize;
     out->is_last_page = out->page_count == 0 || session->page + 1 >= out->page_count;
     out->is_composing = !session->code.empty();
+    out->ascii_mode = session->ascii_mode ? 1 : 0;
 
     session->exported.clear();
     session->exported_comments.clear();

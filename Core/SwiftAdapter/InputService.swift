@@ -1103,6 +1103,7 @@ final class InputSession: @unchecked Sendable {
     private var pageNumber = 0
     private var reverseLookupMarkerOffset: Int?
     private var pendingCommit: String?
+    private var pendingCommitCursorBack = 0
     private var options: [String: Bool] = [
         "ascii_mode": false,
         "full_shape": false,
@@ -1110,6 +1111,7 @@ final class InputSession: @unchecked Sendable {
         "zh_simp": true,
         "zh_trad": false,
         "ascii_punct": false,
+        "auto_pair_punct": false,
         "punct_bracket": true,
         "punct_angle": true,
         "punct_backslash": true,
@@ -1145,13 +1147,13 @@ final class InputSession: @unchecked Sendable {
         lock.lock()
         defer { lock.unlock() }
         pendingCommit = nil
-        let previousLiteral = self.previousLiteral
-        self.previousLiteral = nil
+        pendingCommitCursorBack = 0
 
         if keyCode == Key.shiftLeft {
             if modifierMask & InputEngineModifierMask.release != 0 {
                 defer { leftShiftPending = false }
                 guard leftShiftPending else { return false }
+                self.previousLiteral = nil
                 if !buffer.isEmpty {
                     // Shift mode switching commits the literal preedit code;
                     // candidate conversion remains reserved for selection/commit.
@@ -1165,7 +1167,10 @@ final class InputSession: @unchecked Sendable {
             return false
         }
         if keyCode == Key.shiftRight { return false }
-        if keyCode != Key.shiftLeft { leftShiftPending = false }
+        leftShiftPending = false
+
+        let previousLiteral = self.previousLiteral
+        self.previousLiteral = nil
 
         if handleOptionShortcut(keyCode: keyCode, modifierMask: modifierMask) { return true }
         if modifierMask & (InputEngineModifierMask.control | InputEngineModifierMask.option) != 0 {
@@ -1266,16 +1271,23 @@ final class InputSession: @unchecked Sendable {
                 updateCandidates()
                 return true
             }
-            let output = punctuation(for: character, after: previousLiteral)
-            if output == nil || output == String(character) {
+            let punct = punctuation(
+                for: character,
+                after: buffer.isEmpty ? previousLiteral : nil
+            )
+            if punct == nil || punct?.text == String(character) {
                 self.previousLiteral = character
             }
             if !buffer.isEmpty {
-                commitSelectedCandidate(suffix: output ?? String(character))
+                commitSelectedCandidate(
+                    suffix: punct?.text ?? String(character),
+                    cursorBack: punct?.cursorBack ?? 0
+                )
                 return true
             }
-            if let output {
-                pendingCommit = output
+            if let punct {
+                pendingCommit = punct.text
+                pendingCommitCursorBack = punct.cursorBack
                 return true
             }
         }
@@ -1315,6 +1327,26 @@ final class InputSession: @unchecked Sendable {
         return appendCandidateBatch(limit: max(1, batchSize))
     }
 
+    /// Tells the session that the host received text without going through it
+    /// (keys the engine passed through), so context rules such as "3." and
+    /// "12:30" keeping half-width separators still apply. An empty string
+    /// clears that context.
+    func noteHostText(_ text: String) {
+        lock.lock()
+        defer { lock.unlock() }
+        if let last = text.last,
+           last.isASCII,
+           last.unicodeScalars.count == 1,
+           let scalar = last.unicodeScalars.first,
+           scalar.value >= 0x20,
+           scalar.value <= 0x7E
+        {
+            previousLiteral = last
+        } else {
+            previousLiteral = nil
+        }
+    }
+
     func clearComposition() {
         lock.lock()
         clearComposition(keepingCommit: false)
@@ -1338,6 +1370,9 @@ final class InputSession: @unchecked Sendable {
         defer { lock.unlock() }
         guard options[name] != nil else { return false }
         options[name] = enabled
+        if name == "ascii_mode" {
+            previousLiteral = nil
+        }
         if !buffer.isEmpty, ["simplification", "zh_simp", "zh_trad"].contains(name) {
             updateCandidates()
         }
@@ -1376,7 +1411,9 @@ final class InputSession: @unchecked Sendable {
         lock.lock()
         defer { lock.unlock() }
         let commit = pendingCommit
+        let commitCursorBack = pendingCommitCursorBack
         pendingCommit = nil
+        pendingCommitCursorBack = 0
         let pageStart = service.candidateLimit == nil ? 0 : pageNumber * pageSize
         let pageEnd = service.candidateLimit == nil ? candidates.count : min(pageStart + pageSize, candidates.count)
         let pageCandidates = pageStart < pageEnd ? Array(candidates[pageStart..<pageEnd]) : []
@@ -1388,6 +1425,7 @@ final class InputSession: @unchecked Sendable {
         )
         return InputSnapshot(
             commitText: commit,
+            commitCursorBack: commitCursorBack,
             composition: composition,
             menu: MenuSnapshot(
                 pageSize: pageSize,
@@ -1491,7 +1529,7 @@ final class InputSession: @unchecked Sendable {
         return String(code.prefix(offset)) + "~" + String(code.dropFirst(offset))
     }
 
-    private func commitSelectedCandidate(suffix: String = "") {
+    private func commitSelectedCandidate(suffix: String = "", cursorBack: Int = 0) {
         if candidates.indices.contains(highlightedIndex) {
             service.userFrequency.record(schema: schema, code: learningCode,
                                          text: candidates[highlightedIndex].sourceText)
@@ -1500,6 +1538,10 @@ final class InputSession: @unchecked Sendable {
             ? candidates[highlightedIndex].text
             : buffer
         pendingCommit = text + suffix
+        pendingCommitCursorBack = cursorBack
+        if suffix.isEmpty {
+            previousLiteral = nil
+        }
         clearComposition(keepingCommit: true)
     }
 
@@ -1513,7 +1555,10 @@ final class InputSession: @unchecked Sendable {
         highlightedIndex = 0
         pageNumber = 0
         reverseLookupMarkerOffset = nil
-        if !keepingCommit { pendingCommit = nil }
+        if !keepingCommit {
+            pendingCommit = nil
+            pendingCommitCursorBack = 0
+        }
     }
 
     private func page(up: Bool) -> Bool {
@@ -1557,36 +1602,76 @@ final class InputSession: @unchecked Sendable {
         return false
     }
 
+    private struct PunctuationResult {
+        let text: String
+        let cursorBack: Int
+    }
+
     /// Chinese punctuation for writing; functional symbols such as `@ # % / $`
     /// stay ASCII unless full-width characters are enabled. `nil` means the key
     /// should reach the host unchanged.
-    private func punctuation(for character: Character, after previous: Character?) -> String? {
+    private func punctuation(for character: Character, after previous: Character?) -> PunctuationResult? {
         guard character.isASCII, let scalar = character.unicodeScalars.first,
             scalar.value >= 0x21, scalar.value <= 0x7E
         else { return nil }
         if options["ascii_punct"] != true {
-            if previous?.isASCII == true, previous?.isNumber == true,
-                character == "." || character == ":"
+            if options["full_shape"] != true,
+               previous?.isASCII == true, previous?.isNumber == true,
+               character == "." || character == ":"
             {
-                return String(character)
+                return PunctuationResult(text: String(character), cursorBack: 0)
             }
+            let autoPair = options["auto_pair_punct"] == true
             switch character {
             case "\"":
+                if autoPair {
+                    doubleQuoteOpen = false
+                    return PunctuationResult(text: "\u{201C}\u{201D}", cursorBack: 1)
+                }
                 doubleQuoteOpen.toggle()
-                return doubleQuoteOpen ? "\u{201C}" : "\u{201D}"
+                return PunctuationResult(
+                    text: doubleQuoteOpen ? "\u{201C}" : "\u{201D}",
+                    cursorBack: 0
+                )
             case "'":
+                if autoPair {
+                    singleQuoteOpen = false
+                    return PunctuationResult(text: "\u{2018}\u{2019}", cursorBack: 1)
+                }
                 singleQuoteOpen.toggle()
-                return singleQuoteOpen ? "\u{2018}" : "\u{2019}"
+                return PunctuationResult(
+                    text: singleQuoteOpen ? "\u{2018}" : "\u{2019}",
+                    cursorBack: 0
+                )
+            case "(":
+                if autoPair {
+                    return PunctuationResult(text: "（）", cursorBack: 1)
+                }
+                return PunctuationResult(text: "（", cursorBack: 0)
+            case "[":
+                if options["punct_bracket"] == true {
+                    return autoPair
+                        ? PunctuationResult(text: "【】", cursorBack: 1)
+                        : PunctuationResult(text: "【", cursorBack: 0)
+                }
+            case "<":
+                if options["punct_angle"] == true {
+                    return autoPair
+                        ? PunctuationResult(text: "《》", cursorBack: 1)
+                        : PunctuationResult(text: "《", cursorBack: 0)
+                }
             default:
                 if let (option, mapped) = Self.optionalPunctuation[character] {
-                    if options[option] == true { return mapped }
+                    if options[option] == true {
+                        return PunctuationResult(text: mapped, cursorBack: 0)
+                    }
                 } else if let mapped = Self.chinesePunctuation[character] {
-                    return mapped
+                    return PunctuationResult(text: mapped, cursorBack: 0)
                 }
             }
         }
         if options["full_shape"] == true, let fullWidth = UnicodeScalar(scalar.value + 0xFEE0) {
-            return String(fullWidth)
+            return PunctuationResult(text: String(fullWidth), cursorBack: 0)
         }
         return nil
     }

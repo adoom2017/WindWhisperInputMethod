@@ -18,3 +18,7 @@ find_package(Threads REQUIRED)
 add_executable(fy_engine_user_frequency tests/user_frequency.cpp)
 target_link_libraries(fy_engine_user_frequency PRIVATE fy_engine Threads::Threads)
 add_test(NAME user_frequency COMMAND fy_engine_user_frequency)
+
+add_executable(fy_engine_punctuation tests/punctuation.cpp)
+target_link_libraries(fy_engine_punctuation PRIVATE fy_engine)
+add_test(NAME punctuation COMMAND fy_engine_punctuation)
