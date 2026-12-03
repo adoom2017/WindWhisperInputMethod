@@ -202,18 +202,26 @@ final class KeyboardFeatureUnitTests: XCTestCase {
     func testClipboardStateMachineChangeCountDedupAndPrivacyWipe() {
         var machine = ClipboardCapsuleStateMachine(autoDismissDuration: 14.0)
 
-        // Disabled or missing Full Access must never read pasteboard.
-        XCTAssertFalse(machine.shouldReadPasteboard(changeCount: 1, hasFullAccess: false, hasStrings: true, isEnabled: true))
-        XCTAssertFalse(machine.shouldReadPasteboard(changeCount: 1, hasFullAccess: true, hasStrings: true, isEnabled: false))
+        // Disabled or missing Full Access must never read pasteboard or query hasStrings.
+        var hasStringsEvaluations = 0
+        func checkHasStrings(_ value: Bool) -> Bool {
+            hasStringsEvaluations += 1
+            return value
+        }
+        XCTAssertFalse(machine.shouldReadPasteboard(changeCount: 1, hasFullAccess: false, hasStrings: checkHasStrings(true), isEnabled: true))
+        XCTAssertFalse(machine.shouldReadPasteboard(changeCount: 1, hasFullAccess: true, hasStrings: checkHasStrings(true), isEnabled: false))
+        XCTAssertEqual(hasStringsEvaluations, 0, "hasStrings must not be queried when disabled or without Full Access")
         XCTAssertNil(machine.lastObservedChangeCount)
 
         // First observation with Full Access and strings advances changeCount and allows 1 read.
-        XCTAssertTrue(machine.shouldReadPasteboard(changeCount: 5, hasFullAccess: true, hasStrings: true, isEnabled: true))
+        XCTAssertTrue(machine.shouldReadPasteboard(changeCount: 5, hasFullAccess: true, hasStrings: checkHasStrings(true), isEnabled: true))
+        XCTAssertEqual(hasStringsEvaluations, 1)
         XCTAssertEqual(machine.lastObservedChangeCount, 5)
 
-        // Same or older changeCount MUST NOT trigger another pasteboard read.
-        XCTAssertFalse(machine.shouldReadPasteboard(changeCount: 5, hasFullAccess: true, hasStrings: true, isEnabled: true))
-        XCTAssertFalse(machine.shouldReadPasteboard(changeCount: 4, hasFullAccess: true, hasStrings: true, isEnabled: true))
+        // Same or older changeCount MUST NOT trigger another pasteboard read or hasStrings IPC.
+        XCTAssertFalse(machine.shouldReadPasteboard(changeCount: 5, hasFullAccess: true, hasStrings: checkHasStrings(true), isEnabled: true))
+        XCTAssertFalse(machine.shouldReadPasteboard(changeCount: 4, hasFullAccess: true, hasStrings: checkHasStrings(true), isEnabled: true))
+        XCTAssertEqual(hasStringsEvaluations, 1, "hasStrings must short-circuit on unchanged changeCount")
 
         // Presenting and consuming immediately wipes in-memory state.
         let presented = machine.present(rawClipboardText: "839201", now: 100.0)

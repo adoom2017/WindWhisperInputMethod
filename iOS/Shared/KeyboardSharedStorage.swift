@@ -370,10 +370,12 @@ struct ClipboardCapsuleStateMachine: Sendable {
 
     /// Returns `true` only when reading `UIPasteboard.general.string` is permitted
     /// and `changeCount` has strictly advanced since the last observed value.
+    /// `hasStrings` is lazily evaluated only after `changeCount` advances so
+    /// unchanged keystrokes never trigger extra pasteboard IPC.
     mutating func shouldReadPasteboard(
         changeCount: Int,
         hasFullAccess: Bool,
-        hasStrings: Bool,
+        hasStrings: @autoclosure () -> Bool,
         isEnabled: Bool
     ) -> Bool {
         guard isEnabled, hasFullAccess else { return false }
@@ -381,7 +383,7 @@ struct ClipboardCapsuleStateMachine: Sendable {
             guard changeCount > last else { return false }
         }
         lastObservedChangeCount = changeCount
-        guard hasStrings else { return false }
+        guard hasStrings() else { return false }
         return true
     }
 

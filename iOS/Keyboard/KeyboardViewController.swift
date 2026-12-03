@@ -1447,12 +1447,16 @@ final class KeyboardViewController: UIInputViewController, UICollectionViewDataS
         pasteClipboardCapsule()
         try check(proxy.text == "839201", "pasted otp")
         try check(!isClipboardCapsuleVisible && clipboardStateMachine.activeItem == nil, "wiped immediately after paste")
+        try check(clipboardPreviewLabel.text == nil && clipboardBadgeLabel.text == nil
+                  && clipboardPasteButton.accessibilityLabel == nil, "wiped UI labels after paste")
 
         // Typing dismisses capsule and wipes memory.
         presentClipboardCapsule(rawText: "https://example.com/docs/windwhisper")
         try check(isClipboardCapsuleVisible && clipboardBadgeLabel.text == "链接", "url capsule visible")
         insertPunctuation("，")
         try check(!isClipboardCapsuleVisible && clipboardStateMachine.activeItem == nil, "wiped when user types")
+        try check(clipboardPreviewLabel.text == nil && clipboardBadgeLabel.text == nil
+                  && clipboardPasteButton.accessibilityLabel == nil, "wiped UI labels when user types")
     }
     #endif
 
@@ -1716,6 +1720,10 @@ final class KeyboardViewController: UIInputViewController, UICollectionViewDataS
         clipboardAutoDismissTimer?.invalidate()
         clipboardAutoDismissTimer = nil
         clipboardStateMachine.dismiss()
+        clipboardPreviewLabel.text = nil
+        clipboardBadgeLabel.text = nil
+        clipboardIconView.image = nil
+        clipboardPasteButton.accessibilityLabel = nil
         setClipboardCapsuleVisible(false)
     }
 
