@@ -3,6 +3,7 @@
 #ifdef _WIN32
 #include <commctrl.h>
 #include <commdlg.h>
+#include <shobjidl.h>
 #include <uxtheme.h>
 
 #include <algorithm>
@@ -30,7 +31,7 @@ constexpr wchar_t kDialogClass[] = L"WindWhisperAppearanceSettingsDialog";
 constexpr WORD kCommonControlsManifest = 3;  // IDR_FENGYU_COMMON_CONTROLS
 
 constexpr int kClientWidth = 740;
-constexpr int kClientHeight = 610;
+constexpr int kClientHeight = 720;
 constexpr int kMargin = 20;
 
 constexpr int kChineseFontCombo = 2001;
@@ -51,6 +52,10 @@ constexpr int kRuleModeCombo = 2023;
 constexpr int kRuleAddUpdateBtn = 2024;
 constexpr int kRuleDeleteBtn = 2025;
 
+constexpr int kSyncDirEdit = 2026;
+constexpr int kSyncDirPickBtn = 2027;
+constexpr int kSyncDirResetBtn = 2028;
+
 constexpr int kResetAppearanceBtn = 2030;
 constexpr int kSaveBtn = 2031;
 constexpr int kCancelBtn = 2032;
@@ -69,6 +74,8 @@ struct DialogState {
     CandidateAppearance appearance;
     bool auto_pair = false;
     bool remember_app = true;
+    std::wstring initial_sync_dir;
+    std::wstring sync_dir;
 
     HWND window = nullptr;
     HWND chinese_font = nullptr;
@@ -83,6 +90,7 @@ struct DialogState {
     HWND rule_process = nullptr;
     HWND rule_mode = nullptr;
     HWND rule_delete = nullptr;
+    HWND sync_dir_edit = nullptr;
     HWND status = nullptr;
 
     HFONT font = nullptr;
@@ -161,6 +169,48 @@ void RefreshRulesList(DialogState *state) {
     }
 }
 
+bool PickSyncDirectory(HWND owner, const std::wstring &initial_dir,
+                       std::wstring *chosen_dir) {
+    if (!chosen_dir) return false;
+    IFileOpenDialog *dialog = nullptr;
+    if (FAILED(CoCreateInstance(CLSID_FileOpenDialog, nullptr,
+                                CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&dialog))) ||
+        !dialog) {
+        return false;
+    }
+    DWORD options = 0;
+    if (SUCCEEDED(dialog->GetOptions(&options))) {
+        dialog->SetOptions(options | FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM |
+                           FOS_PATHMUSTEXIST);
+    }
+    dialog->SetTitle(L"选择多端数据同步目录");
+    if (!initial_dir.empty()) {
+        IShellItem *folder = nullptr;
+        if (SUCCEEDED(SHCreateItemFromParsingName(initial_dir.c_str(), nullptr,
+                                                  IID_PPV_ARGS(&folder))) &&
+            folder) {
+            dialog->SetFolder(folder);
+            folder->Release();
+        }
+    }
+    bool picked = false;
+    if (SUCCEEDED(dialog->Show(owner))) {
+        IShellItem *result = nullptr;
+        if (SUCCEEDED(dialog->GetResult(&result)) && result) {
+            PWSTR path = nullptr;
+            if (SUCCEEDED(result->GetDisplayName(SIGDN_FILESYSPATH, &path)) &&
+                path) {
+                *chosen_dir = path;
+                CoTaskMemFree(path);
+                picked = !chosen_dir->empty();
+            }
+            result->Release();
+        }
+    }
+    dialog->Release();
+    return picked;
+}
+
 bool PickFontName(HWND owner, const std::wstring &initial_face,
                   std::wstring *chosen_face) {
     if (!chosen_face) return false;
@@ -227,6 +277,12 @@ void PopulateAppearanceControls(DialogState *state) {
                  state->auto_pair ? BST_CHECKED : BST_UNCHECKED, 0);
     SendMessageW(state->remember_app_check, BM_SETCHECK,
                  state->remember_app ? BST_CHECKED : BST_UNCHECKED, 0);
+    if (state->sync_dir_edit) {
+        const std::wstring display = state->sync_dir.empty()
+                                         ? DefaultDataDirectory()
+                                         : state->sync_dir;
+        SetWindowTextW(state->sync_dir_edit, display.c_str());
+    }
 }
 
 bool SaveAllSettings(DialogState *state) {
@@ -279,6 +335,25 @@ bool SaveAllSettings(DialogState *state) {
         !SetAutoPairPunctuation(auto_pair) || !SetRememberAppMode(remember_app)) {
         SetStatus(state, L"写入注册表设置失败。", true);
         return false;
+    }
+    if (state->sync_dir != state->initial_sync_dir) {
+        const std::wstring old_dir = state->initial_sync_dir.empty()
+                                         ? DefaultDataDirectory()
+                                         : state->initial_sync_dir;
+        const std::wstring new_dir =
+            state->sync_dir.empty() ? DefaultDataDirectory() : state->sync_dir;
+        std::wstring migrate_err;
+        if (!MigrateSyncData(old_dir, new_dir, &migrate_err)) {
+            SetStatus(state,
+                      migrate_err.empty() ? L"迁移同步数据失败。" : migrate_err,
+                      true);
+            return false;
+        }
+        if (!SetCustomSyncDirectory(state->sync_dir)) {
+            SetStatus(state, L"保存同步目录设置失败。", true);
+            return false;
+        }
+        state->initial_sync_dir = state->sync_dir;
     }
     state->appearance = updated;
     state->auto_pair = auto_pair;
@@ -519,6 +594,39 @@ void CreateDialogControls(HWND window, DialogState *state) {
 
     y += S(38);
 
+    // Section 3: Multi-device Sync Directory
+    HWND h3 = CreateWindowW(
+        L"STATIC", L"多端数据同步（选择网盘 / Syncthing 目录，本机分片 ID：" +
+                       Utf8ToWideString(DeviceId()) + L"）",
+        WS_CHILD | WS_VISIBLE, left, y, content_w, S(22), window, nullptr,
+        instance, nullptr);
+    y += S(26);
+    const int sync_btn_w = S(96);
+    const int sync_edit_w = content_w - sync_btn_w * 2 - S(16);
+    state->sync_dir_edit = CreateWindowExW(
+        WS_EX_CLIENTEDGE, L"EDIT", L"",
+        WS_CHILD | WS_VISIBLE | WS_TABSTOP | ES_AUTOHSCROLL | ES_READONLY, left,
+        y, sync_edit_w, S(25), window,
+        reinterpret_cast<HMENU>(static_cast<INT_PTR>(kSyncDirEdit)), instance,
+        nullptr);
+    CreateWindowW(
+        L"BUTTON", L"选择目录...", WS_CHILD | WS_VISIBLE | WS_TABSTOP,
+        left + sync_edit_w + S(8), y, sync_btn_w, S(26), window,
+        reinterpret_cast<HMENU>(static_cast<INT_PTR>(kSyncDirPickBtn)),
+        instance, nullptr);
+    CreateWindowW(
+        L"BUTTON", L"恢复默认", WS_CHILD | WS_VISIBLE | WS_TABSTOP,
+        left + sync_edit_w + sync_btn_w + S(16), y, sync_btn_w, S(26), window,
+        reinterpret_cast<HMENU>(static_cast<INT_PTR>(kSyncDirResetBtn)),
+        instance, nullptr);
+    y += S(30);
+    CreateWindowW(
+        L"STATIC",
+        L"提示：切换目录时自动迁移并按最新时间合并 custom_words.tsv；Syncthing 请忽略 *.lock 与 *.tmp。",
+        WS_CHILD | WS_VISIBLE, left, y, content_w, S(20), window, nullptr,
+        instance, nullptr);
+    y += S(32);
+
     // Status label
     state->status = CreateWindowW(
         L"STATIC", L"修改后点击“保存并应用”立即生效。",
@@ -549,6 +657,8 @@ void CreateDialogControls(HWND window, DialogState *state) {
     SendMessageW(h1, WM_SETFONT, reinterpret_cast<WPARAM>(state->heading_font),
                  TRUE);
     SendMessageW(h2, WM_SETFONT, reinterpret_cast<WPARAM>(state->heading_font),
+                 TRUE);
+    SendMessageW(h3, WM_SETFONT, reinterpret_cast<WPARAM>(state->heading_font),
                  TRUE);
     PopulateAppearanceControls(state);
     RefreshRulesList(state);
@@ -669,6 +779,25 @@ LRESULT CALLBACK DialogWindowProc(HWND window, UINT message, WPARAM wparam,
             }
             return 0;
         }
+        if (id == kSyncDirPickBtn) {
+            std::wstring chosen;
+            const std::wstring initial = state->sync_dir.empty()
+                                             ? DefaultDataDirectory()
+                                             : state->sync_dir;
+            if (PickSyncDirectory(window, initial, &chosen)) {
+                state->sync_dir = chosen;
+                SetWindowTextW(state->sync_dir_edit, state->sync_dir.c_str());
+                SetStatus(state, L"已选择同步目录，点击“保存并应用”完成迁移并生效。",
+                          false);
+            }
+            return 0;
+        }
+        if (id == kSyncDirResetBtn) {
+            state->sync_dir.clear();
+            SetWindowTextW(state->sync_dir_edit, DefaultDataDirectory().c_str());
+            SetStatus(state, L"已恢复默认本地目录，点击“保存并应用”生效。", false);
+            return 0;
+        }
         if (id == kResetAppearanceBtn) {
             state->appearance = CandidateAppearance{};
             PopulateAppearanceControls(state);
@@ -765,6 +894,8 @@ AppearanceSettingsResult ShowAppearanceSettingsDialog(
     state.appearance = ReadCandidateAppearance();
     state.auto_pair = AutoPairPunctuation();
     state.remember_app = RememberAppMode();
+    state.initial_sync_dir = CustomSyncDirectory();
+    state.sync_dir = state.initial_sync_dir;
     const auto rules_path = AppRulesFilePath();
     if (!rules_path.empty()) {
         LoadAppModeRulesFile(rules_path, &state.rules_doc, nullptr);

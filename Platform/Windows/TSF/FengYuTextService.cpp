@@ -4,6 +4,7 @@
 #include "../Settings/AppModeRules.h"
 #include "../Settings/CustomPhraseEditor.h"
 #include "../Settings/CustomPhraseStore.h"
+#include "../Settings/CustomPhraseSync.h"
 #include "../Settings/SettingsStore.h"
 #include "WindowsKeyMapper.h"
 #include "InputModeIcon.h"
@@ -19,6 +20,9 @@
 #include <functional>
 #include <future>
 #include <memory>
+#include <mutex>
+#include <string_view>
+#include <thread>
 #include <optional>
 #include <string>
 #include <strsafe.h>
@@ -263,24 +267,25 @@ std::string LoadBundledDictionary() {
         L"LOCALAPPDATA", local_app_data, static_cast<DWORD>(std::size(local_app_data)));
     if (local_length > 0 && local_length < std::size(local_app_data)) {
         const std::filesystem::path custom_path = fengyu::CustomPhraseFilePath();
-        std::ifstream custom(custom_path, std::ios::binary);
-        if (custom) {
-            std::string line;
+        fengyu::CustomPhraseDocument custom_doc;
+        if (fengyu::LoadCustomPhrases(custom_path, &custom_doc, nullptr)) {
             int order = 1000000000;
-            while (std::getline(custom, line)) {
-                if (!line.empty() && line.back() == '\r') line.pop_back();
-                if (line.empty() || line[0] == '#') continue;
-                const size_t tab = line.find('\t');
-                if (tab == std::string::npos || tab == 0 || tab + 1 >= line.size()) continue;
-                const size_t second = line.find('\t', tab + 1);
-                const std::string text = line.substr(0, tab);
-                const std::string code = line.substr(tab + 1,
-                    second == std::string::npos ? std::string::npos : second - tab - 1);
-                const std::string weight = second == std::string::npos
-                                                ? "3000000"
-                                                : line.substr(second + 1);
-                contents += text + "\t" + code + "\t" + weight + "\tcustom\t" +
-                            std::to_string(order++) + "\n";
+            for (const fengyu::CustomPhrase &entry : custom_doc.entries) {
+                const int utf8_len = WideCharToMultiByte(
+                    CP_UTF8, WC_ERR_INVALID_CHARS, entry.text.data(),
+                    static_cast<int>(entry.text.size()), nullptr, 0, nullptr, nullptr);
+                if (utf8_len <= 0) continue;
+                std::string utf8_text(static_cast<size_t>(utf8_len), '\0');
+                if (WideCharToMultiByte(
+                        CP_UTF8, WC_ERR_INVALID_CHARS, entry.text.data(),
+                        static_cast<int>(entry.text.size()), utf8_text.data(),
+                        utf8_len, nullptr, nullptr) != utf8_len) {
+                    continue;
+                }
+                const std::string weight =
+                    entry.weight ? std::to_string(*entry.weight) : "3000000";
+                contents += utf8_text + "\t" + entry.code + "\t" + weight +
+                            "\tcustom\t" + std::to_string(order++) + "\n";
             }
         }
     }
@@ -315,24 +320,173 @@ struct FengYuContextSession {
     CandidateWindow *candidate_window = nullptr;
 };
 
+class UserDataWatcher {
+public:
+    UserDataWatcher(std::filesystem::path directory,
+                    std::wstring local_shard_filename,
+                    std::function<void()> on_remote_change)
+        : local_shard_filename_(std::move(local_shard_filename)),
+          on_remote_change_(std::move(on_remote_change)) {
+        if (directory.empty()) return;
+        std::error_code error;
+        std::filesystem::create_directories(directory, error);
+        stop_event_ = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+        io_event_ = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+        dir_handle_ = CreateFileW(
+            directory.c_str(), FILE_LIST_DIRECTORY,
+            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,
+            OPEN_EXISTING,
+            FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OVERLAPPED, nullptr);
+        if (!stop_event_ || !io_event_ || dir_handle_ == INVALID_HANDLE_VALUE) {
+            CleanupHandles();
+            return;
+        }
+        thread_ = std::thread([this] { Run(); });
+    }
+
+    ~UserDataWatcher() { Stop(); }
+
+    void Stop() {
+        if (stop_event_) SetEvent(stop_event_);
+        if (dir_handle_ != INVALID_HANDLE_VALUE) CancelIoEx(dir_handle_, nullptr);
+        if (thread_.joinable()) thread_.join();
+        CleanupHandles();
+    }
+
+private:
+    void CleanupHandles() {
+        if (dir_handle_ != INVALID_HANDLE_VALUE) {
+            CloseHandle(dir_handle_);
+            dir_handle_ = INVALID_HANDLE_VALUE;
+        }
+        if (io_event_) {
+            CloseHandle(io_event_);
+            io_event_ = nullptr;
+        }
+        if (stop_event_) {
+            CloseHandle(stop_event_);
+            stop_event_ = nullptr;
+        }
+    }
+
+    static bool EndsWith(std::wstring_view str, std::wstring_view suffix) {
+        return str.size() >= suffix.size() &&
+               str.compare(str.size() - suffix.size(), suffix.size(), suffix) == 0;
+    }
+
+    static bool StartsWith(std::wstring_view str, std::wstring_view prefix) {
+        return str.size() >= prefix.size() &&
+               str.compare(0, prefix.size(), prefix) == 0;
+    }
+
+    void Run() {
+        alignas(DWORD) unsigned char buffer[8192]{};
+        while (WaitForSingleObject(stop_event_, 0) == WAIT_TIMEOUT) {
+            ResetEvent(io_event_);
+            OVERLAPPED overlapped{};
+            overlapped.hEvent = io_event_;
+            DWORD bytes = 0;
+            const BOOL issued = ReadDirectoryChangesW(
+                dir_handle_, buffer, sizeof(buffer), FALSE,
+                FILE_NOTIFY_CHANGE_FILE_NAME | FILE_NOTIFY_CHANGE_LAST_WRITE |
+                    FILE_NOTIFY_CHANGE_SIZE,
+                &bytes, &overlapped, nullptr);
+            if (!issued && GetLastError() != ERROR_IO_PENDING) break;
+
+            HANDLE waits[2] = {stop_event_, io_event_};
+            const DWORD waited = WaitForMultipleObjects(2, waits, FALSE, INFINITE);
+            if (waited != WAIT_OBJECT_0 + 1) break;
+            if (!GetOverlappedResult(dir_handle_, &overlapped, &bytes, FALSE)) break;
+
+            bool should_reload = false;
+            size_t offset = 0;
+            while (offset < bytes) {
+                const auto *info =
+                    reinterpret_cast<const FILE_NOTIFY_INFORMATION *>(buffer + offset);
+                std::wstring_view name(
+                    info->FileName, info->FileNameLength / sizeof(wchar_t));
+                if (StartsWith(name, L"user_frequency.") &&
+                    EndsWith(name, L".tsv") &&
+                    name != local_shard_filename_) {
+                    should_reload = true;
+                    break;
+                }
+                if (info->NextEntryOffset == 0) break;
+                offset += info->NextEntryOffset;
+            }
+            if (should_reload && on_remote_change_) {
+                on_remote_change_();
+            }
+        }
+    }
+
+    std::wstring local_shard_filename_;
+    std::function<void()> on_remote_change_;
+    HANDLE dir_handle_ = INVALID_HANDLE_VALUE;
+    HANDLE stop_event_ = nullptr;
+    HANDLE io_event_ = nullptr;
+    std::thread thread_;
+};
+
 class FengYuTextServiceState {
 public:
     FengYuTextServiceState() {
         schema_ = ReadConfiguredSchema();
+        device_id_ = fengyu::DeviceId();
         BeginEngineLoad();
+        RestartUserDataWatcher();
+    }
+
+    void RestartUserDataWatcher() {
+        const std::filesystem::path user_data_dir =
+            fengyu::CustomPhraseFilePath().parent_path();
+        if (user_data_dir == watched_data_dir_ && user_data_watcher_) return;
+        user_data_watcher_.reset();
+        watched_data_dir_ = user_data_dir;
+        if (!user_data_dir.empty()) {
+            const std::wstring local_name =
+                L"user_frequency." + fengyu::Utf8ToWideString(device_id_) + L".tsv";
+            user_data_watcher_ = std::make_unique<UserDataWatcher>(
+                user_data_dir, local_name, [this] { ReloadUserFrequencyIfReady(); });
+        }
+    }
+
+    void EnsureDataDirectoryCurrent() {
+        const std::filesystem::path current =
+            fengyu::CustomPhraseFilePath().parent_path();
+        if (current != watched_data_dir_) {
+            RestartUserDataWatcher();
+            ReloadDictionary();
+        }
+    }
+
+    ~FengYuTextServiceState() {
+        user_data_watcher_.reset();
+        std::lock_guard<std::mutex> guard(engine_mutex_);
+        if (engine_future_.valid()) {
+            try {
+                if (!engine_) engine_ = engine_future_.get();
+            } catch (...) {}
+        }
+        fy_engine_destroy(engine_);
+        engine_ = nullptr;
     }
 
     void BeginEngineLoad() {
         custom_phrase_timestamp_ = CustomPhraseTimestamp();
+        const std::string device_id = device_id_;
         // TSF creates the text service while new UI (for example Win+R) is
         // being opened. Parse the large dictionary away from that UI thread.
-        engine_future_ = std::async(std::launch::async, [] {
+        engine_future_ = std::async(std::launch::async, [device_id] {
             try {
                 const std::string dictionary = LoadBundledDictionary();
                 const auto user_data = fengyu::CustomPhraseFilePath().parent_path().u8string();
                 auto *engine = fy_engine_create(dictionary.data(), dictionary.size());
-                if (!fy_engine_set_user_data_path(engine, user_data.data(), user_data.size())) {
-                    DebugLog("user-frequency-storage-unavailable", E_FAIL);
+                if (engine) {
+                    fy_engine_set_device_id(engine, device_id.data(), device_id.size());
+                    if (!fy_engine_set_user_data_path(engine, user_data.data(), user_data.size())) {
+                        DebugLog("user-frequency-storage-unavailable", E_FAIL);
+                    }
                 }
                 return engine;
             } catch (...) {
@@ -349,9 +503,19 @@ public:
         candidate_window_.Hide();
         sessions_.clear();
         ResolveEngine();
-        fy_engine_destroy(engine_);
-        engine_ = nullptr;
+        {
+            std::lock_guard<std::mutex> guard(engine_mutex_);
+            fy_engine_destroy(engine_);
+            engine_ = nullptr;
+        }
         BeginEngineLoad();
+    }
+
+    void ReloadUserFrequencyIfReady() {
+        std::lock_guard<std::mutex> guard(engine_mutex_);
+        if (engine_) {
+            fy_engine_reload_user_frequency(engine_);
+        }
     }
 
     void ReloadSchema() { schema_ = ReadConfiguredSchema(); }
@@ -484,15 +648,25 @@ private:
     CustomPhraseTimestamp() {
         std::error_code error;
         const auto path = fengyu::CustomPhraseFilePath();
-        if (path.empty() || !std::filesystem::exists(path, error) || error) {
-            return std::nullopt;
+        if (path.empty()) return std::nullopt;
+        std::optional<std::filesystem::file_time_type> latest;
+        if (std::filesystem::exists(path, error) && !error) {
+            const auto ts = std::filesystem::last_write_time(path, error);
+            if (!error) latest = ts;
         }
-        const auto timestamp = std::filesystem::last_write_time(path, error);
-        return error ? std::nullopt
-                     : std::optional<std::filesystem::file_time_type>(timestamp);
+        for (const auto &entry : std::filesystem::directory_iterator(path.parent_path(), error)) {
+            if (error) break;
+            if (!entry.is_regular_file(error)) continue;
+            if (fengyu::IsCustomWordsConflictFilename(entry.path().filename().u8string())) {
+                const auto ts = std::filesystem::last_write_time(entry.path(), error);
+                if (!error && (!latest || ts > *latest)) latest = ts;
+            }
+        }
+        return latest;
     }
 
     fy_engine *ResolveEngine() {
+        std::lock_guard<std::mutex> guard(engine_mutex_);
         if (!engine_ && engine_future_.valid()) {
             try {
                 engine_ = engine_future_.get();
@@ -503,8 +677,12 @@ private:
         return engine_;
     }
 
+    std::mutex engine_mutex_;
     fy_engine *engine_ = nullptr;
     std::future<fy_engine *> engine_future_;
+    std::string device_id_;
+    std::filesystem::path watched_data_dir_;
+    std::unique_ptr<UserDataWatcher> user_data_watcher_;
     std::optional<std::filesystem::file_time_type> custom_phrase_timestamp_;
     std::unordered_map<ITfContext *, std::shared_ptr<FengYuContextSession>> sessions_;
     std::unordered_map<ITfContext *, char> pending_host_chars_;
@@ -2199,6 +2377,7 @@ void FengYuTextService::ReloadAllSettings(bool apply_app_mode) {
         ReadConfiguredBool(kCandidateLightThemeValue, false);
     remember_app_mode_ = fengyu::RememberAppMode();
     appearance_ = fengyu::ReadCandidateAppearance();
+    state_->EnsureDataDirectoryCurrent();
     ReloadAppRulesIfChanged(apply_app_mode);
 
     state_->SetPreferences(full_width_, punctuation_, traditional_,

@@ -5,20 +5,39 @@ struct CustomWordEntry: Identifiable, Equatable, Sendable {
     var text: String
     var code: String
     var weight: Int?
+    var updatedAt: Int64?
 
-    init(id: UUID = UUID(), text: String, code: String, weight: Int? = nil) {
+    init(id: UUID = UUID(), text: String, code: String, weight: Int? = nil, updatedAt: Int64? = nil) {
         self.id = id
         self.text = text
         self.code = code
         self.weight = weight
+        self.updatedAt = updatedAt
     }
+}
+
+struct CustomWordTombstone: Equatable, Sendable {
+    var text: String
+    var code: String
+    var updatedAt: Int64
 }
 
 struct CustomWordsDocument: Equatable, Sendable {
     var comments: [String]
     var entries: [CustomWordEntry]
+    var tombstones: [CustomWordTombstone]
 
-    static let empty = CustomWordsDocument(comments: [], entries: [])
+    init(
+        comments: [String],
+        entries: [CustomWordEntry],
+        tombstones: [CustomWordTombstone] = []
+    ) {
+        self.comments = comments
+        self.entries = entries
+        self.tombstones = tombstones
+    }
+
+    static let empty = CustomWordsDocument(comments: [], entries: [], tombstones: [])
 }
 
 enum CustomWordsStoreError: LocalizedError {
@@ -49,6 +68,8 @@ enum CustomWordsStoreError: LocalizedError {
 
 struct CustomWordsStore: Sendable {
     static let header = "# 词条<Tab>编码<Tab>可选权重"
+    static let syncHeader = "# 词条<Tab>编码<Tab>权重<Tab>更新时间<Tab>已删除"
+    static let tombstoneRetentionSeconds: Int64 = 90 * 86_400
 
     let fileURL: URL
 
@@ -59,55 +80,326 @@ struct CustomWordsStore: Sendable {
     }
     #endif
 
-    func load() throws -> CustomWordsDocument {
-        guard FileManager.default.fileExists(atPath: fileURL.path) else {
-            return .empty
-        }
+    static func isConflictCopyFilename(_ name: String) -> Bool {
+        guard name != "custom_words.tsv", name.hasSuffix(".tsv") else { return false }
+        return name.hasPrefix("custom_words ") ||
+               name.hasPrefix("custom_words-") ||
+               name.hasPrefix("custom_words.sync-conflict-")
+    }
 
-        var contents = try String(contentsOf: fileURL, encoding: .utf8)
+    private struct SyncRecord {
+        var text: String
+        var code: String
+        var weight: Int?
+        var updatedAt: Int64
+        var deleted: Bool
+    }
+
+    private static func recordKey(text: String, code: String) -> String {
+        "\(text)\u{0}\(code.lowercased())"
+    }
+
+    private static func parseFile(
+        at url: URL,
+        strict: Bool
+    ) throws -> (comments: [String], records: [SyncRecord]) {
+        var contents = try String(contentsOf: url, encoding: .utf8)
         // Files saved by Windows Notepad can start with a UTF-8 byte order mark.
         if contents.hasPrefix("\u{FEFF}") { contents.removeFirst() }
+        let attrs = try? FileManager.default.attributesOfItem(atPath: url.path)
+        let mtime = Int64((attrs?[.modificationDate] as? Date ?? Date()).timeIntervalSince1970)
+
         var comments = [String]()
-        var entries = [CustomWordEntry]()
+        var records = [SyncRecord]()
 
         for (offset, rawLine) in contents.components(separatedBy: .newlines).enumerated() {
             let lineNumber = offset + 1
             let trimmedLine = rawLine.trimmingCharacters(in: .whitespaces)
             guard !trimmedLine.isEmpty else { continue }
             if trimmedLine.hasPrefix("#") || trimmedLine.hasPrefix("-") {
-                if trimmedLine != Self.header {
+                if trimmedLine != Self.header && trimmedLine != Self.syncHeader {
                     comments.append(rawLine)
                 }
                 continue
             }
 
             let fields = rawLine.components(separatedBy: "\t")
-            guard fields.count == 2 || fields.count == 3 else {
-                throw CustomWordsStoreError.invalidLine(lineNumber)
+            guard fields.count == 2 || fields.count == 3 || fields.count == 5 else {
+                if strict { throw CustomWordsStoreError.invalidLine(lineNumber) }
+                continue
             }
 
+            let weightField = fields.count >= 3 ? fields[2].trimmingCharacters(in: .whitespaces) : ""
             let weight: Int?
-            if fields.count == 3, !fields[2].trimmingCharacters(in: .whitespaces).isEmpty {
-                guard let parsedWeight = Int(fields[2].trimmingCharacters(in: .whitespaces)) else {
-                    throw CustomWordsStoreError.invalidLine(lineNumber)
+            if !weightField.isEmpty {
+                guard let parsedWeight = Int(weightField) else {
+                    if strict { throw CustomWordsStoreError.invalidLine(lineNumber) }
+                    continue
                 }
                 weight = parsedWeight
             } else {
                 weight = nil
             }
-            entries.append(CustomWordEntry(text: fields[0], code: fields[1], weight: weight))
+
+            let updatedAt: Int64
+            let deleted: Bool
+            if fields.count == 5 {
+                let tsField = fields[3].trimmingCharacters(in: .whitespaces)
+                let delField = fields[4].trimmingCharacters(in: .whitespaces)
+                if let parsedTs = Int64(tsField), parsedTs >= 0 {
+                    updatedAt = parsedTs
+                } else if strict {
+                    throw CustomWordsStoreError.invalidLine(lineNumber)
+                } else {
+                    updatedAt = mtime
+                }
+                if delField == "0" {
+                    deleted = false
+                } else if delField == "1" {
+                    deleted = true
+                } else if strict {
+                    throw CustomWordsStoreError.invalidLine(lineNumber)
+                } else {
+                    deleted = false
+                }
+            } else {
+                updatedAt = mtime
+                deleted = false
+            }
+
+            let text = fields[0].trimmingCharacters(in: .whitespacesAndNewlines)
+            let code = fields[1].trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            if !strict {
+                guard !text.isEmpty,
+                      !text.contains("\t"), !text.contains("\n"), !text.contains("\r"),
+                      !code.isEmpty,
+                      code.allSatisfy({ $0.isASCII && ($0.isLetter || $0 == "'") }),
+                      weight == nil || weight! >= 0
+                else { continue }
+            }
+            records.append(SyncRecord(
+                text: fields[0],
+                code: fields[1],
+                weight: weight,
+                updatedAt: updatedAt,
+                deleted: deleted
+            ))
         }
 
-        return CustomWordsDocument(
+        return (comments, records)
+    }
+
+    private func siblingConflictURLs() -> [URL] {
+        guard fileURL.lastPathComponent == "custom_words.tsv" else { return [] }
+        let directory = fileURL.deletingLastPathComponent()
+        guard let items = try? FileManager.default.contentsOfDirectory(
+            at: directory,
+            includingPropertiesForKeys: [.isRegularFileKey],
+            options: [.skipsHiddenFiles]
+        ) else { return [] }
+        return items
+            .filter { Self.isConflictCopyFilename($0.lastPathComponent) }
+            .sorted { $0.lastPathComponent < $1.lastPathComponent }
+    }
+
+    private static func mergeRecords(
+        _ lists: [[SyncRecord]],
+        now: Int64
+    ) -> (entries: [CustomWordEntry], tombstones: [CustomWordTombstone]) {
+        let cutoff = now - tombstoneRetentionSeconds
+        var byKey = [String: SyncRecord]()
+        var order = [String]()
+
+        for list in lists {
+            for var rec in list {
+                rec.text = rec.text.trimmingCharacters(in: .whitespacesAndNewlines)
+                rec.code = rec.code.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+                let key = recordKey(text: rec.text, code: rec.code)
+                if let existing = byKey[key] {
+                    if rec.updatedAt > existing.updatedAt ||
+                        (rec.updatedAt == existing.updatedAt && rec.deleted && !existing.deleted) {
+                        byKey[key] = rec
+                    }
+                } else {
+                    byKey[key] = rec
+                    order.append(key)
+                }
+            }
+        }
+
+        var entries = [CustomWordEntry]()
+        var tombstones = [CustomWordTombstone]()
+        for key in order {
+            guard let rec = byKey[key] else { continue }
+            if rec.deleted {
+                if rec.updatedAt >= cutoff {
+                    tombstones.append(CustomWordTombstone(
+                        text: rec.text,
+                        code: rec.code,
+                        updatedAt: rec.updatedAt
+                    ))
+                }
+            } else {
+                entries.append(CustomWordEntry(
+                    text: rec.text,
+                    code: rec.code,
+                    weight: rec.weight,
+                    updatedAt: rec.updatedAt
+                ))
+            }
+        }
+        return (entries, tombstones)
+    }
+
+    private static func serializeSyncContents(
+        comments: [String],
+        entries: [CustomWordEntry],
+        tombstones: [CustomWordTombstone],
+        defaultTimestamp: Int64
+    ) -> String {
+        var lines = [Self.syncHeader]
+        lines.append(contentsOf: comments.filter { comment in
+            let trimmed = comment.trimmingCharacters(in: .whitespaces)
+            return (trimmed.hasPrefix("#") || trimmed.hasPrefix("-")) &&
+                   trimmed != Self.header && trimmed != Self.syncHeader
+        })
+        for entry in entries {
+            let weightText = entry.weight.map(String.init) ?? ""
+            let ts = entry.updatedAt ?? defaultTimestamp
+            lines.append("\(entry.text)\t\(entry.code)\t\(weightText)\t\(ts)\t0")
+        }
+        for tombstone in tombstones {
+            lines.append("\(tombstone.text)\t\(tombstone.code)\t\t\(tombstone.updatedAt)\t1")
+        }
+        return lines.joined(separator: "\n") + "\n"
+    }
+
+    func load(now: Int64 = Int64(Date().timeIntervalSince1970)) throws -> CustomWordsDocument {
+        let conflicts = siblingConflictURLs()
+        let mainExists = FileManager.default.fileExists(atPath: fileURL.path)
+        guard mainExists || !conflicts.isEmpty else {
+            return .empty
+        }
+
+        if conflicts.isEmpty {
+            let parsed = try Self.parseFile(at: fileURL, strict: true)
+            let active = parsed.records.filter { !$0.deleted }.map {
+                CustomWordEntry(text: $0.text, code: $0.code, weight: $0.weight, updatedAt: $0.updatedAt)
+            }
+            let validatedActive = try Self.validated(active)
+            let cutoff = now - Self.tombstoneRetentionSeconds
+            let tombstones = parsed.records.filter { $0.deleted && $0.updatedAt >= cutoff }.map {
+                CustomWordTombstone(
+                    text: $0.text.trimmingCharacters(in: .whitespacesAndNewlines),
+                    code: $0.code.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
+                    updatedAt: $0.updatedAt
+                )
+            }
+            return CustomWordsDocument(
+                comments: parsed.comments,
+                entries: validatedActive,
+                tombstones: tombstones
+            )
+        }
+
+        // Absorb cloud-sync conflict copies via LWW-Element-Set merge.
+        var lists = [[SyncRecord]]()
+        var comments = [String]()
+        var seenComments = Set<String>()
+        if mainExists {
+            let mainParsed = try Self.parseFile(at: fileURL, strict: false)
+            lists.append(mainParsed.records)
+            for c in mainParsed.comments where seenComments.insert(c).inserted {
+                comments.append(c)
+            }
+        }
+        for conflict in conflicts {
+            if let conflictParsed = try? Self.parseFile(at: conflict, strict: false) {
+                lists.append(conflictParsed.records)
+                for c in conflictParsed.comments where seenComments.insert(c).inserted {
+                    comments.append(c)
+                }
+            }
+        }
+
+        let merged = Self.mergeRecords(lists, now: now)
+        let validatedActive = try Self.validated(merged.entries)
+        let document = CustomWordsDocument(
             comments: comments,
-            entries: try Self.validated(entries)
+            entries: validatedActive,
+            tombstones: merged.tombstones
         )
+        let serialized = Self.serializeSyncContents(
+            comments: document.comments,
+            entries: document.entries,
+            tombstones: document.tombstones,
+            defaultTimestamp: now
+        )
+        try FileManager.default.createDirectory(
+            at: fileURL.deletingLastPathComponent(),
+            withIntermediateDirectories: true
+        )
+        try serialized.write(to: fileURL, atomically: true, encoding: .utf8)
+        for conflict in conflicts {
+            try? FileManager.default.removeItem(at: conflict)
+        }
+        return document
     }
 
     @discardableResult
-    func save(_ document: CustomWordsDocument) throws -> CustomWordsDocument {
-        let normalizedDocument = try Self.normalized(document)
-        let contents = try Self.contents(for: normalizedDocument)
+    func save(
+        _ document: CustomWordsDocument,
+        now: Int64 = Int64(Date().timeIntervalSince1970)
+    ) throws -> CustomWordsDocument {
+        var normalizedDocument = try Self.normalized(document)
+        let existing = (try? load(now: now)) ?? .empty
+        let cutoff = now - Self.tombstoneRetentionSeconds
+
+        var existingEntryByKey = [String: CustomWordEntry]()
+        for item in existing.entries {
+            existingEntryByKey[Self.recordKey(text: item.text, code: item.code)] = item
+        }
+
+        var activeKeys = Set<String>()
+        for idx in normalizedDocument.entries.indices {
+            let entry = normalizedDocument.entries[idx]
+            let key = Self.recordKey(text: entry.text, code: entry.code)
+            activeKeys.insert(key)
+            if let prior = existingEntryByKey[key], prior.weight == entry.weight {
+                normalizedDocument.entries[idx].updatedAt = entry.updatedAt ?? prior.updatedAt ?? now
+            } else {
+                normalizedDocument.entries[idx].updatedAt = entry.updatedAt ?? now
+            }
+        }
+
+        var tombstoneByKey = [String: CustomWordTombstone]()
+        for t in existing.tombstones where t.updatedAt >= cutoff && !activeKeys.contains(Self.recordKey(text: t.text, code: t.code)) {
+            tombstoneByKey[Self.recordKey(text: t.text, code: t.code)] = t
+        }
+        for t in normalizedDocument.tombstones where t.updatedAt >= cutoff && !activeKeys.contains(Self.recordKey(text: t.text, code: t.code)) {
+            let key = Self.recordKey(text: t.text, code: t.code)
+            if let prev = tombstoneByKey[key], prev.updatedAt > t.updatedAt {
+                continue
+            }
+            tombstoneByKey[key] = t
+        }
+        for prior in existing.entries {
+            let key = Self.recordKey(text: prior.text, code: prior.code)
+            if !activeKeys.contains(key) {
+                let ts = max(now, prior.updatedAt ?? now)
+                tombstoneByKey[key] = CustomWordTombstone(text: prior.text, code: prior.code, updatedAt: ts)
+            }
+        }
+        normalizedDocument.tombstones = tombstoneByKey.values.sorted {
+            ($0.code, $0.text) < ($1.code, $1.text)
+        }
+
+        let contents = Self.serializeSyncContents(
+            comments: normalizedDocument.comments,
+            entries: normalizedDocument.entries,
+            tombstones: normalizedDocument.tombstones,
+            defaultTimestamp: now
+        )
 
         try FileManager.default.createDirectory(
             at: fileURL.deletingLastPathComponent(),
@@ -120,7 +412,8 @@ struct CustomWordsStore: Sendable {
     static func normalized(_ document: CustomWordsDocument) throws -> CustomWordsDocument {
         CustomWordsDocument(
             comments: document.comments,
-            entries: try validated(document.entries)
+            entries: try validated(document.entries),
+            tombstones: document.tombstones
         )
     }
 
@@ -129,7 +422,8 @@ struct CustomWordsStore: Sendable {
         var lines = [Self.header]
         lines.append(contentsOf: normalizedDocument.comments.filter { comment in
             let trimmed = comment.trimmingCharacters(in: .whitespaces)
-            return trimmed.hasPrefix("#") || trimmed.hasPrefix("-")
+            return (trimmed.hasPrefix("#") || trimmed.hasPrefix("-")) &&
+                   trimmed != Self.header && trimmed != Self.syncHeader
         })
         lines.append(contentsOf: normalizedDocument.entries.map { entry in
             var fields = [entry.text, entry.code]
@@ -167,7 +461,13 @@ struct CustomWordsStore: Sendable {
                 throw CustomWordsStoreError.duplicateEntry(index, firstIndex)
             }
             firstIndexByKey[duplicateKey] = index
-            return CustomWordEntry(id: entry.id, text: text, code: code, weight: entry.weight)
+            return CustomWordEntry(
+                id: entry.id,
+                text: text,
+                code: code,
+                weight: entry.weight,
+                updatedAt: entry.updatedAt
+            )
         }
     }
 }

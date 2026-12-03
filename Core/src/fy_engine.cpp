@@ -512,9 +512,9 @@ void refresh(fy_session *session) {
         [&](const Entry &lhs, const Entry &rhs) {
             const auto lhs_frequency = frequencies.find(lhs.text);
             const auto rhs_frequency = frequencies.find(rhs.text);
-            const int lhs_count = lhs_frequency == frequencies.end() ? 0 : lhs_frequency->second;
-            const int rhs_count = rhs_frequency == frequencies.end() ? 0 : rhs_frequency->second;
-            if (lhs_count != rhs_count) return lhs_count > rhs_count;
+            const double lhs_score = lhs_frequency == frequencies.end() ? 0.0 : lhs_frequency->second;
+            const double rhs_score = rhs_frequency == frequencies.end() ? 0.0 : rhs_frequency->second;
+            if (std::fabs(lhs_score - rhs_score) > 1e-9) return lhs_score > rhs_score;
             const bool lhs_exact = marker == std::string::npos && lhs.code == needle;
             const bool rhs_exact = marker == std::string::npos && rhs.code == needle;
             return lhs_exact != rhs_exact ? lhs_exact > rhs_exact
@@ -653,6 +653,20 @@ int fy_engine_set_user_data_path(fy_engine *engine, const char *path, size_t len
     try {
         return engine->user_frequency.configure(std::string(path, length)) ? 1 : 0;
     } catch (...) { return 0; }
+}
+
+int fy_engine_set_device_id(fy_engine *engine, const char *device_id, size_t length) {
+    if (!engine || !device_id || length == 0) return 0;
+    try {
+        return engine->user_frequency.set_device_id(std::string(device_id, length)) ? 1 : 0;
+    } catch (...) { return 0; }
+}
+
+void fy_engine_reload_user_frequency(fy_engine *engine) {
+    if (!engine) return;
+    try {
+        engine->user_frequency.reload_all();
+    } catch (...) {}
 }
 
 void fy_engine_destroy(fy_engine *engine) {

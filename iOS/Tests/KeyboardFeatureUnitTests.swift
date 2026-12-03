@@ -245,4 +245,50 @@ final class KeyboardFeatureUnitTests: XCTestCase {
         XCTAssertTrue(machine.checkAutoDismiss(now: 214.0))
         XCTAssertNil(machine.activeItem, "Auto-dismiss must wipe in-memory clipboard state")
     }
+
+    func testUserDataFolderSynchronizerBidirectionalShardsAndCustomWordsLWW() throws {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("windwhisper-ios-sync-test-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let localDir = root.appendingPathComponent("local", isDirectory: true)
+        let remoteDir = root.appendingPathComponent("remote", isDirectory: true)
+        try FileManager.default.createDirectory(at: localDir, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: remoteDir, withIntermediateDirectories: true)
+
+        try "fullPinyin\td\t电\t3\t1000\n"
+            .write(to: localDir.appendingPathComponent("user_frequency.ios-1111.tsv"), atomically: true, encoding: .utf8)
+        try "fullPinyin\td\t地\t4\t1200\n"
+            .write(to: remoteDir.appendingPathComponent("user_frequency.macos-2222.tsv"), atomically: true, encoding: .utf8)
+        try "ignored lock"
+            .write(to: remoteDir.appendingPathComponent("user_frequency.macos-2222.lock"), atomically: true, encoding: .utf8)
+
+        try "本地新词\tbdxc\t\t2000\t0\n旧词\tjc\t\t1000\t0\n"
+            .write(to: localDir.appendingPathComponent("custom_words.tsv"), atomically: true, encoding: .utf8)
+        try "旧词\tjc\t\t1500\t1\n远程词\tycc\t3500000\t1800\t0\n"
+            .write(to: remoteDir.appendingPathComponent("custom_words.tsv"), atomically: true, encoding: .utf8)
+        try "本地新词\tbdxc\t\t1200\t1\n"
+            .write(to: remoteDir.appendingPathComponent("custom_words 2.tsv"), atomically: true, encoding: .utf8)
+
+        let report = try UserDataFolderSynchronizer.synchronize(
+            localUserData: localDir,
+            remoteFolder: remoteDir,
+            localDeviceId: "ios-1111",
+            now: 2500
+        )
+
+        XCTAssertTrue(report.pushedLocalShard)
+        XCTAssertEqual(report.pulledRemoteShards, 1)
+        XCTAssertTrue(report.mergedCustomWords)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: remoteDir.appendingPathComponent("user_frequency.ios-1111.tsv").path))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: localDir.appendingPathComponent("user_frequency.macos-2222.tsv").path))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: localDir.appendingPathComponent("user_frequency.macos-2222.lock").path))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: remoteDir.appendingPathComponent("custom_words 2.tsv").path))
+
+        let localCustom = try String(contentsOf: localDir.appendingPathComponent("custom_words.tsv"), encoding: .utf8)
+        let remoteCustom = try String(contentsOf: remoteDir.appendingPathComponent("custom_words.tsv"), encoding: .utf8)
+        XCTAssertEqual(localCustom, remoteCustom)
+        XCTAssertTrue(localCustom.contains("本地新词\tbdxc\t\t2000\t0"))
+        XCTAssertTrue(localCustom.contains("远程词\tycc\t3500000\t1800\t0"))
+        XCTAssertTrue(localCustom.contains("旧词\tjc\t\t1500\t1"))
+    }
 }

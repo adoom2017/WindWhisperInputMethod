@@ -1,6 +1,7 @@
 #pragma once
 
 #ifdef _WIN32
+#include <cstdint>
 #include <filesystem>
 #include <optional>
 #include <string>
@@ -12,11 +13,13 @@ struct CustomPhrase {
     std::wstring text;
     std::string code;
     std::optional<int> weight;
+    int64_t updated_at = 0;
 };
 
 struct CustomPhraseDocument {
     std::vector<std::string> comments;
     std::vector<CustomPhrase> entries;
+    std::vector<CustomPhrase> tombstones;
 };
 
 std::filesystem::path CustomPhraseFilePath();

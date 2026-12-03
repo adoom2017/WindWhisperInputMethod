@@ -5,6 +5,7 @@ import UniformTypeIdentifiers
 enum FengYuPreferencesTab: String, CaseIterable, Identifiable {
     case appearance
     case appRules
+    case sync
 
     var id: String { rawValue }
 
@@ -12,6 +13,7 @@ enum FengYuPreferencesTab: String, CaseIterable, Identifiable {
         switch self {
         case .appearance: "外观与排版"
         case .appRules: "应用规则"
+        case .sync: "数据同步"
         }
     }
 }
@@ -52,6 +54,7 @@ private final class FengYuPreferencesModel: ObservableObject {
     @Published var settings: FengYuSettingsSnapshot
     @Published var rules: [AppRuleDraft]
     @Published var ruleSelection = Set<UUID>()
+    @Published var migrateOnSyncDirChange = true
     @Published var errorMessage: String?
     @Published var statusMessage: String?
 
@@ -261,6 +264,93 @@ private final class FengYuPreferencesModel: ObservableObject {
         }
     }
 
+    var deviceId: String {
+        InputService.currentDeviceId()
+    }
+
+    var effectiveSyncDirectoryURL: URL {
+        let custom = FengYuSettingsSnapshot.normalizedSyncDirectoryPath(settings.syncDirectoryPath)
+        if custom.isEmpty {
+            return InputServicePaths.defaultUserDataURL()
+        }
+        return URL(fileURLWithPath: (custom as NSString).expandingTildeInPath, isDirectory: true)
+    }
+
+    var isUsingCustomSyncDirectory: Bool {
+        !FengYuSettingsSnapshot.normalizedSyncDirectoryPath(settings.syncDirectoryPath).isEmpty
+    }
+
+    func chooseSyncDirectory() {
+        let panel = NSOpenPanel()
+        panel.title = "选择多端同步目录"
+        panel.message = "请选择 iCloud Drive、OneDrive、Dropbox 或 Syncthing 同步目录。"
+        panel.prompt = "选择同步目录"
+        panel.canChooseDirectories = true
+        panel.canChooseFiles = false
+        panel.canCreateDirectories = true
+        panel.allowsMultipleSelection = false
+        panel.directoryURL = effectiveSyncDirectoryURL
+        guard panel.runModal() == .OK, let selectedURL = panel.url else { return }
+
+        applySyncDirectory(selectedURL.path, isCustom: true)
+    }
+
+    func resetSyncDirectory() {
+        applySyncDirectory("", isCustom: false)
+    }
+
+    func revealSyncDirectory() {
+        let dir = effectiveSyncDirectoryURL
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        NSWorkspace.shared.open(dir)
+    }
+
+    func reloadSyncDataNow() {
+        do {
+            let paths = try InputServicePaths.applicationDefaults()
+            _ = try? CustomWordsStore.applicationDefaults().load()
+            appModeCoordinator.refreshStoreFromApplicationDefaults()
+            let reloadedRules = appModeCoordinator.allEffectiveRules().map(AppRuleDraft.init(rule:))
+            rules = reloadedRules
+            savedRules = reloadedRules
+            try NativeRuntime.shared.refreshConfiguration(paths: paths)
+            NotificationCenter.default.post(name: .fengYuDidRefreshConfiguration, object: nil)
+            errorMessage = nil
+            statusMessage = "已重新加载同步目录中的词频、自定义词组与应用规则。"
+        } catch {
+            errorMessage = error.localizedDescription
+            statusMessage = nil
+        }
+    }
+
+    private func applySyncDirectory(_ newCustomPath: String, isCustom: Bool) {
+        let previousURL = effectiveSyncDirectoryURL
+        let targetURL = isCustom
+            ? URL(fileURLWithPath: (newCustomPath as NSString).expandingTildeInPath, isDirectory: true)
+            : InputServicePaths.defaultUserDataURL()
+        do {
+            if migrateOnSyncDirChange {
+                try UserDataMigrator.migrate(from: previousURL, to: targetURL)
+            }
+            NotificationCenter.default.post(name: .fengYuWillRefreshConfiguration, object: nil)
+            settingsStore.update { $0.syncDirectoryPath = isCustom ? newCustomPath : "" }
+            let paths = try InputServicePaths.applicationDefaults()
+            appModeCoordinator.refreshStoreFromApplicationDefaults()
+            let reloadedRules = appModeCoordinator.allEffectiveRules().map(AppRuleDraft.init(rule:))
+            rules = reloadedRules
+            savedRules = reloadedRules
+            try NativeRuntime.shared.refreshConfiguration(paths: paths)
+            NotificationCenter.default.post(name: .fengYuDidRefreshConfiguration, object: nil)
+            errorMessage = nil
+            statusMessage = isCustom
+                ? "已切换同步目录并立即生效。"
+                : "已恢复默认本地数据目录。"
+        } catch {
+            errorMessage = error.localizedDescription
+            statusMessage = nil
+        }
+    }
+
     func resetRulesToBuiltIn() {
         do {
             try appModeCoordinator.resetUserRules()
@@ -396,7 +486,7 @@ private struct FengYuPreferencesView: View {
             }
             .pickerStyle(.segmented)
             .labelsHidden()
-            .frame(maxWidth: 280)
+            .frame(maxWidth: 360)
             .padding(.horizontal, 16)
             .padding(.vertical, 12)
 
@@ -407,6 +497,8 @@ private struct FengYuPreferencesView: View {
                 appearanceTab
             case .appRules:
                 appRulesTab
+            case .sync:
+                syncTab
             }
         }
         .frame(minWidth: 640, idealWidth: 700, minHeight: 480, idealHeight: 540)
@@ -699,6 +791,91 @@ private struct FengYuPreferencesView: View {
                 }
                 .keyboardShortcut(.defaultAction)
                 .disabled(!model.hasUnsavedRuleChanges)
+            }
+            .padding(12)
+        }
+    }
+
+    private var syncTab: some View {
+        VStack(spacing: 0) {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 16) {
+                    GroupBox("多端同步目录（iCloud Drive / OneDrive / Syncthing）") {
+                        VStack(alignment: .leading, spacing: 12) {
+                            HStack(alignment: .top, spacing: 10) {
+                                Text("当前目录")
+                                    .foregroundStyle(.secondary)
+                                    .frame(width: 78, alignment: .leading)
+                                Text(model.effectiveSyncDirectoryURL.path)
+                                    .font(.system(.callout, design: .monospaced))
+                                    .textSelection(.enabled)
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                            }
+                            HStack(spacing: 10) {
+                                Text("本机分片 ID")
+                                    .foregroundStyle(.secondary)
+                                    .frame(width: 78, alignment: .leading)
+                                Text(model.deviceId)
+                                    .font(.system(.callout, design: .monospaced))
+                                    .textSelection(.enabled)
+                                Text("（仅写入 user_frequency.\(model.deviceId).tsv）")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            }
+                            Toggle("切换目录时迁移现有数据（不覆盖已有词组，自动按最新时间合并）", isOn: $model.migrateOnSyncDirChange)
+                            HStack(spacing: 10) {
+                                Button("选择同步目录...") {
+                                    model.chooseSyncDirectory()
+                                }
+                                Button("恢复默认目录") {
+                                    model.resetSyncDirectory()
+                                }
+                                .disabled(!model.isUsingCustomSyncDirectory)
+                                Button("在 Finder 中打开") {
+                                    model.revealSyncDirectory()
+                                }
+                                Button("立即重载") {
+                                    model.reloadSyncDataNow()
+                                }
+                            }
+                        }
+                        .padding(10)
+                    }
+
+                    GroupBox("同步说明") {
+                        VStack(alignment: .leading, spacing: 6) {
+                            Text("• 词频按设备分片存储，并采用 30 天半衰期指数衰减，多端各自写入互不冲突。")
+                            Text("• 自定义词组（custom_words.tsv）支持跨端删除与网盘冲突副本自动合并。")
+                            Text("• 若使用 Syncthing，建议在忽略规则中排除 *.lock 与 *.tmp 临时文件。")
+                        }
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(10)
+                    }
+                }
+                .padding(16)
+            }
+
+            Divider()
+
+            HStack {
+                if let errorMessage = model.errorMessage {
+                    Text(errorMessage)
+                        .font(.callout)
+                        .foregroundStyle(.red)
+                        .lineLimit(2)
+                } else if let statusMessage = model.statusMessage {
+                    Text(statusMessage)
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(2)
+                }
+                Spacer(minLength: 12)
+                Button("关闭") {
+                    model.closeWindow?()
+                }
+                .keyboardShortcut(.cancelAction)
             }
             .padding(12)
         }

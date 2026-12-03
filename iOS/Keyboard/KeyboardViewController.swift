@@ -77,6 +77,7 @@ private actor KeyboardInputRuntime {
         if let cachedService = self.service, loadedSchema == schema,
            loadedUserData == paths.userData,
            loadedCustomWords == paths.customWords {
+            cachedService.reloadUserFrequency()
             service = cachedService
             reusedService = true
         } else {
@@ -538,6 +539,7 @@ final class KeyboardViewController: UIInputViewController, UICollectionViewDataS
     private var rootStackHeightConstraint: NSLayoutConstraint?
     private var appliedDarkAppearance: Bool?
     private var customWordsRefreshTimer: Timer?
+    private var isObservingDarwinSync = false
     private var hasActiveEngineComposition = false
     /// True while this keyboard edits the host, so the host's synchronous
     /// change callbacks are not mistaken for the user moving the caret.
@@ -687,6 +689,7 @@ final class KeyboardViewController: UIInputViewController, UICollectionViewDataS
         #endif
         updateDoublePinyinHintsVisibility()
         checkPasteboardForCapsule()
+        registerDarwinSyncObserverIfNeeded()
         startEngine()
     }
 
@@ -734,6 +737,40 @@ final class KeyboardViewController: UIInputViewController, UICollectionViewDataS
 
     deinit {
         startupTask?.cancel()
+        if isObservingDarwinSync {
+            CFNotificationCenterRemoveObserver(
+                CFNotificationCenterGetDarwinNotifyCenter(),
+                Unmanaged.passUnretained(self).toOpaque(),
+                nil,
+                nil
+            )
+        }
+    }
+
+    private func registerDarwinSyncObserverIfNeeded() {
+        guard !isObservingDarwinSync else { return }
+        isObservingDarwinSync = true
+        let name = CFNotificationName(KeyboardSharedPreferences.userFrequencyDidSyncNotification as CFString)
+        CFNotificationCenterAddObserver(
+            CFNotificationCenterGetDarwinNotifyCenter(),
+            Unmanaged.passUnretained(self).toOpaque(),
+            { _, observer, _, _, _ in
+                guard let observer else { return }
+                let controller = Unmanaged<KeyboardViewController>.fromOpaque(observer).takeUnretainedValue()
+                Task { @MainActor [weak controller] in
+                    guard let controller, let service = controller.service else { return }
+                    service.reloadUserFrequency()
+                    if let changed = try? await KeyboardInputRuntime.shared.reloadCustomWordsIfChanged(for: service),
+                       changed {
+                        controller.session?.refreshCandidates()
+                        controller.refresh()
+                    }
+                }
+            },
+            name.rawValue,
+            nil,
+            .deliverImmediately
+        )
     }
 
     override func textWillChange(_ textInput: UITextInput?) {
@@ -792,9 +829,19 @@ final class KeyboardViewController: UIInputViewController, UICollectionViewDataS
         do {
             let defaults = try InputServicePaths.applicationDefaults(bundle: .main)
             if let sharedContainer = try? KeyboardSharedStorage.sharedContainerURL() {
+                let sharedUserData = sharedContainer.appendingPathComponent("User", isDirectory: true)
+                let writableUserData: URL
+                if hasFullAccess,
+                   (try? FileManager.default.createDirectory(at: sharedUserData, withIntermediateDirectories: true)) != nil,
+                   FileManager.default.isWritableFile(atPath: sharedUserData.path) {
+                    migrateSandboxFrequencyShardsIfNeeded(from: defaults.userData, to: sharedUserData)
+                    writableUserData = sharedUserData
+                } else {
+                    writableUserData = defaults.userData
+                }
                 migrateLegacyFrequencyIfNeeded(
                     sharedContainer: sharedContainer,
-                    runtimeData: defaults.userData
+                    runtimeData: writableUserData
                 )
                 let schema = FengYuSchema(
                     rawValue: KeyboardPreferences.selectedSchemaIdentifier
@@ -802,10 +849,8 @@ final class KeyboardViewController: UIInputViewController, UICollectionViewDataS
                 configuration = EngineConfiguration(
                     paths: InputServicePaths(
                         sharedData: defaults.sharedData,
-                        userData: defaults.userData,
-                        customWords: sharedContainer
-                            .appendingPathComponent("User", isDirectory: true)
-                            .appendingPathComponent("custom_words.tsv"),
+                        userData: writableUserData,
+                        customWords: sharedUserData.appendingPathComponent("custom_words.tsv"),
                         logs: defaults.logs
                     ),
                     schema: schema,
@@ -897,11 +942,33 @@ final class KeyboardViewController: UIInputViewController, UICollectionViewDataS
         #endif
     }
 
+    private func migrateSandboxFrequencyShardsIfNeeded(from sandboxData: URL, to sharedData: URL) {
+        let fileManager = FileManager.default
+        guard sandboxData.standardizedFileURL != sharedData.standardizedFileURL,
+              let items = try? fileManager.contentsOfDirectory(
+                at: sandboxData,
+                includingPropertiesForKeys: [.isRegularFileKey],
+                options: [.skipsHiddenFiles]
+              ) else { return }
+        for item in items {
+            let name = item.lastPathComponent
+            let isShard = name == "user_frequency.tsv"
+                || (name.hasPrefix("user_frequency.") && name.hasSuffix(".tsv")
+                    && name.count > "user_frequency..tsv".count)
+            guard isShard else { continue }
+            let destination = sharedData.appendingPathComponent(name)
+            if !fileManager.fileExists(atPath: destination.path) {
+                try? fileManager.copyItem(at: item, to: destination)
+            }
+        }
+    }
+
     private func migrateLegacyFrequencyIfNeeded(sharedContainer: URL, runtimeData: URL) {
         let source = sharedContainer
             .appendingPathComponent("User", isDirectory: true)
             .appendingPathComponent("user_frequency.tsv")
         let destination = runtimeData.appendingPathComponent("user_frequency.tsv")
+        guard source.standardizedFileURL != destination.standardizedFileURL else { return }
         let fileManager = FileManager.default
         guard fileManager.fileExists(atPath: source.path),
               !fileManager.fileExists(atPath: destination.path) else { return }

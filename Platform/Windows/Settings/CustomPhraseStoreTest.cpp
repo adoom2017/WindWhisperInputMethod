@@ -55,7 +55,32 @@ int wmain() {
     CHECK(!fengyu::NormalizeCustomPhrases(&loaded, &error));
     CHECK(!error.empty());
 
+    // Saving with an entry removed emits a tombstone; conflict-copy absorption
+    // respects LWW (newer tombstone deletes older add).
+    const std::filesystem::path sync_dir =
+        std::filesystem::path(temporary_directory) / L"windwhisper-custom-phrase-sync-dir";
     std::error_code remove_error;
+    std::filesystem::remove_all(sync_dir, remove_error);
+    std::filesystem::create_directories(sync_dir, remove_error);
+    const std::filesystem::path main_sync = sync_dir / L"custom_words.tsv";
+    fengyu::CustomPhraseDocument sync_doc;
+    sync_doc.entries.push_back({L"保留词", "blc", std::nullopt, 1000});
+    sync_doc.entries.push_back({L"待删词", "dsc", std::nullopt, 1000});
+    CHECK(fengyu::SaveCustomPhrases(main_sync, sync_doc, &error));
+
+    {
+        std::ofstream conflict(sync_dir / L"custom_words 2.tsv", std::ios::binary);
+        conflict << "\xE5\xBE\x85\xE5\x88\xA0\xE8\xAF\x8D\tdsc\t\t2000\t1\n";
+    }
+    fengyu::CustomPhraseDocument reconciled;
+    CHECK(fengyu::LoadCustomPhrases(main_sync, &reconciled, &error));
+    CHECK(reconciled.entries.size() == 1);
+    CHECK(reconciled.entries[0].text == L"保留词");
+    CHECK(reconciled.tombstones.size() == 1);
+    CHECK(reconciled.tombstones[0].text == L"待删词");
+    CHECK(!std::filesystem::exists(sync_dir / L"custom_words 2.tsv"));
+
+    std::filesystem::remove_all(sync_dir, remove_error);
     std::filesystem::remove(path, remove_error);
     std::filesystem::remove(import_path, remove_error);
     return 0;

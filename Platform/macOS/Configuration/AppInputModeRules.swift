@@ -537,7 +537,7 @@ final class AppInputModeCoordinator: @unchecked Sendable {
     }
 
     private let lock = NSLock()
-    private let store: AppInputModeRulesStore?
+    private var store: AppInputModeRulesStore?
     private var cachedOverrides = [String: AppInputModeRuleOverride]()
     private var orderedOverrides = [AppInputModeRuleOverride]()
     private var lastFingerprint: FileFingerprint?
@@ -753,6 +753,15 @@ final class AppInputModeCoordinator: @unchecked Sendable {
     func reloadFromDisk() {
         lock.lock()
         hasLoadedFile = false
+        reloadOverridesIfNeededLocked()
+        lock.unlock()
+    }
+
+    func refreshStoreFromApplicationDefaults() {
+        lock.lock()
+        store = try? AppInputModeRulesStore.applicationDefaults()
+        hasLoadedFile = false
+        lastFingerprint = nil
         reloadOverridesIfNeededLocked()
         lock.unlock()
     }

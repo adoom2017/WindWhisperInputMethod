@@ -2,9 +2,16 @@
 
 #ifdef _WIN32
 #include <windows.h>
+#include <objbase.h>
 
+#include <algorithm>
+#include <cstdio>
+#include <cwctype>
 #include <iterator>
+#include <random>
 #include <vector>
+
+#include "CustomPhraseStore.h"
 
 namespace fengyu {
 namespace {
@@ -13,6 +20,8 @@ constexpr wchar_t kSettingsKeyPath[] = L"Software\\WindWhisper\\InputMethod";
 constexpr wchar_t kAppMemoryKeyPath[] =
     L"Software\\WindWhisper\\InputMethod\\AppModeMemory";
 
+constexpr wchar_t kDeviceIdValue[] = L"DeviceId";
+constexpr wchar_t kSyncDirectoryValue[] = L"SyncDirectory";
 constexpr wchar_t kTraditionalValue[] = L"Traditional";
 constexpr wchar_t kRememberAppModeValue[] = L"RememberAppMode";
 constexpr wchar_t kAutoPairPunctuationValue[] = L"AutoPairPunctuation";
@@ -115,13 +124,116 @@ std::wstring TrimWide(std::wstring value) {
 
 }  // namespace
 
-std::wstring DataDirectory() {
+std::wstring DefaultDataDirectory() {
     wchar_t local_app_data[32768]{};
     const DWORD length = GetEnvironmentVariableW(
         L"LOCALAPPDATA", local_app_data,
         static_cast<DWORD>(std::size(local_app_data)));
     if (length == 0 || length >= std::size(local_app_data)) return {};
     return std::wstring(local_app_data, length) + L"\\WindWhisper\\InputMethod";
+}
+
+std::wstring CustomSyncDirectory() {
+    if (const auto value = ReadString(kSettingsKeyPath, kSyncDirectoryValue)) {
+        return TrimWide(*value);
+    }
+    return {};
+}
+
+bool SetCustomSyncDirectory(const std::wstring &directory) {
+    const std::wstring trimmed = TrimWide(directory);
+    if (trimmed.empty()) {
+        HKEY key = nullptr;
+        if (RegOpenKeyExW(HKEY_CURRENT_USER, kSettingsKeyPath, 0, KEY_SET_VALUE,
+                          &key) != ERROR_SUCCESS) {
+            return true;
+        }
+        const LONG res = RegDeleteValueW(key, kSyncDirectoryValue);
+        RegCloseKey(key);
+        return res == ERROR_SUCCESS || res == ERROR_FILE_NOT_FOUND;
+    }
+    return WriteString(kSettingsKeyPath, kSyncDirectoryValue, trimmed);
+}
+
+std::wstring DataDirectory() {
+    const std::wstring custom = CustomSyncDirectory();
+    if (!custom.empty()) return custom;
+    return DefaultDataDirectory();
+}
+
+namespace {
+
+std::wstring NormalizeComparePath(const std::wstring &raw) {
+    std::error_code ec;
+    std::filesystem::path p = std::filesystem::weakly_canonical(std::filesystem::path(raw), ec);
+    std::wstring s = (ec ? std::filesystem::path(raw).lexically_normal() : p).wstring();
+    while (!s.empty() && (s.back() == L'\\' || s.back() == L'/')) s.pop_back();
+    std::transform(s.begin(), s.end(), s.begin(), [](wchar_t ch) {
+        return static_cast<wchar_t>(std::towlower(ch));
+    });
+    return s;
+}
+
+bool StartsWithWide(std::wstring_view s, std::wstring_view prefix) {
+    return s.size() >= prefix.size() && s.compare(0, prefix.size(), prefix) == 0;
+}
+
+bool EndsWithWide(std::wstring_view s, std::wstring_view suffix) {
+    return s.size() >= suffix.size() &&
+           s.compare(s.size() - suffix.size(), suffix.size(), suffix) == 0;
+}
+
+}  // namespace
+
+bool MigrateSyncData(const std::wstring &from_dir,
+                     const std::wstring &to_dir,
+                     std::wstring *error_message) {
+    if (from_dir.empty() || to_dir.empty()) return true;
+    if (NormalizeComparePath(from_dir) == NormalizeComparePath(to_dir)) return true;
+
+    const std::filesystem::path src(from_dir);
+    const std::filesystem::path dst(to_dir);
+    std::error_code ec;
+    if (!std::filesystem::exists(src, ec) || ec) return true;
+    std::filesystem::create_directories(dst, ec);
+    if (ec) {
+        if (error_message) *error_message = L"无法创建目标同步目录。";
+        return false;
+    }
+
+    for (const auto &entry : std::filesystem::directory_iterator(src, ec)) {
+        if (ec) break;
+        if (!entry.is_regular_file(ec)) continue;
+        const std::wstring name = entry.path().filename().wstring();
+        const bool is_freq = name == L"user_frequency.tsv" ||
+                             (StartsWithWide(name, L"user_frequency.") &&
+                              EndsWithWide(name, L".tsv"));
+        const bool is_rules = name == L"app_rules.tsv";
+        if (!is_freq && !is_rules) continue;
+        const std::filesystem::path target = dst / name;
+        if (!std::filesystem::exists(target, ec)) {
+            std::filesystem::copy_file(entry.path(), target, ec);
+        }
+    }
+
+    const std::filesystem::path src_custom = src / L"custom_words.tsv";
+    const std::filesystem::path dst_custom = dst / L"custom_words.tsv";
+    if (std::filesystem::exists(src_custom, ec)) {
+        if (!std::filesystem::exists(dst_custom, ec)) {
+            std::filesystem::copy_file(src_custom, dst_custom, ec);
+        } else {
+            const std::filesystem::path temp_conflict =
+                dst / L"custom_words-local-migration.tsv";
+            std::filesystem::copy_file(
+                src_custom, temp_conflict,
+                std::filesystem::copy_options::overwrite_existing, ec);
+            if (!ec) {
+                CustomPhraseDocument merged;
+                LoadCustomPhrases(dst_custom, &merged, error_message);
+            }
+        }
+    }
+    return true;
 }
 
 std::filesystem::path AppRulesFilePath() {
@@ -174,6 +286,26 @@ std::string CurrentProcessExecutableName() {
     }
     const std::string utf8 = WideToUtf8String(std::wstring_view(buffer, length));
     return NormalizeProcessName(utf8);
+}
+
+std::string DeviceId() {
+    if (const auto existing = ReadString(kSettingsKeyPath, kDeviceIdValue)) {
+        std::string utf8 = WideToUtf8String(*existing);
+        if (!utf8.empty()) return utf8;
+    }
+    uint32_t token = 0;
+    GUID guid{};
+    if (SUCCEEDED(CoCreateGuid(&guid))) {
+        token = static_cast<uint32_t>(guid.Data1);
+    } else {
+        std::random_device rd;
+        token = rd();
+    }
+    char buf[16]{};
+    std::snprintf(buf, sizeof(buf), "win-%08x", token);
+    std::string generated(buf);
+    WriteString(kSettingsKeyPath, kDeviceIdValue, Utf8ToWideString(generated));
+    return generated;
 }
 
 bool Traditional() {

@@ -18,6 +18,11 @@ enum KeyboardSharedPreferences {
     /// Show an ephemeral privacy-first quick-paste capsule when new clipboard text is detected.
     static let clipboardCapsuleEnabledKey = "clipboardCapsuleEnabled"
     static let defaultClipboardCapsuleEnabled = true
+    static let deviceIdKey = "WindWhisperDeviceId"
+    static let userFrequencyDidSyncNotification = "com.shendongchun.windwhisper.userFrequencyDidSync"
+    static let syncFolderBookmarkKey = "syncFolderBookmark"
+    static let syncFolderNameKey = "syncFolderName"
+    static let lastSyncTimestampKey = "lastSyncTimestamp"
 
     static func normalizedHapticIntensity(_ value: Double) -> Double {
         guard value.isFinite else { return defaultHapticIntensity }
@@ -39,6 +44,108 @@ enum KeyboardSharedStorage {
 
     static func userDataURL() throws -> URL {
         try sharedContainerURL().appendingPathComponent("User", isDirectory: true)
+    }
+
+    static func deviceId() -> String {
+        let defaults = UserDefaults(suiteName: KeyboardSharedPreferences.appGroupIdentifier) ?? .standard
+        if let existing = defaults.string(forKey: KeyboardSharedPreferences.deviceIdKey), !existing.isEmpty {
+            return existing
+        }
+        let hex = UUID().uuidString.replacingOccurrences(of: "-", with: "").prefix(8).lowercased()
+        let generated = "ios-\(hex)"
+        defaults.set(generated, forKey: KeyboardSharedPreferences.deviceIdKey)
+        return generated
+    }
+
+    static func postUserFrequencyDidSync() {
+        let name = CFNotificationName(KeyboardSharedPreferences.userFrequencyDidSyncNotification as CFString)
+        CFNotificationCenterPostNotification(
+            CFNotificationCenterGetDarwinNotifyCenter(),
+            name,
+            nil,
+            nil,
+            true
+        )
+    }
+
+    static func saveSyncFolder(url: URL) throws {
+        let accessed = url.startAccessingSecurityScopedResource()
+        defer { if accessed { url.stopAccessingSecurityScopedResource() } }
+        let bookmark = try url.bookmarkData(
+            options: [],
+            includingResourceValuesForKeys: nil,
+            relativeTo: nil
+        )
+        let defaults = UserDefaults(suiteName: KeyboardSharedPreferences.appGroupIdentifier) ?? .standard
+        defaults.set(bookmark, forKey: KeyboardSharedPreferences.syncFolderBookmarkKey)
+        defaults.set(url.lastPathComponent, forKey: KeyboardSharedPreferences.syncFolderNameKey)
+    }
+
+    static func clearSyncFolder() {
+        let defaults = UserDefaults(suiteName: KeyboardSharedPreferences.appGroupIdentifier) ?? .standard
+        defaults.removeObject(forKey: KeyboardSharedPreferences.syncFolderBookmarkKey)
+        defaults.removeObject(forKey: KeyboardSharedPreferences.syncFolderNameKey)
+        defaults.removeObject(forKey: KeyboardSharedPreferences.lastSyncTimestampKey)
+    }
+
+    static func syncFolderName() -> String? {
+        let defaults = UserDefaults(suiteName: KeyboardSharedPreferences.appGroupIdentifier) ?? .standard
+        return defaults.string(forKey: KeyboardSharedPreferences.syncFolderNameKey)
+    }
+
+    static func lastSyncDate() -> Date? {
+        let defaults = UserDefaults(suiteName: KeyboardSharedPreferences.appGroupIdentifier) ?? .standard
+        let ts = defaults.double(forKey: KeyboardSharedPreferences.lastSyncTimestampKey)
+        return ts > 0 ? Date(timeIntervalSince1970: ts) : nil
+    }
+
+    static func resolveSyncFolderURL() -> URL? {
+        let defaults = UserDefaults(suiteName: KeyboardSharedPreferences.appGroupIdentifier) ?? .standard
+        guard let bookmark = defaults.data(forKey: KeyboardSharedPreferences.syncFolderBookmarkKey) else {
+            return nil
+        }
+        var isStale = false
+        guard let url = try? URL(
+            resolvingBookmarkData: bookmark,
+            options: [],
+            relativeTo: nil,
+            bookmarkDataIsStale: &isStale
+        ) else {
+            return nil
+        }
+        if isStale {
+            try? saveSyncFolder(url: url)
+        }
+        return url
+    }
+
+    @discardableResult
+    static func synchronizeConfiguredFolder() throws -> UserDataFolderSynchronizer.SyncReport? {
+        guard let remoteURL = resolveSyncFolderURL() else { return nil }
+        let accessed = remoteURL.startAccessingSecurityScopedResource()
+        defer { if accessed { remoteURL.stopAccessingSecurityScopedResource() } }
+
+        let localUserData = try userDataURL()
+        let fileManager = FileManager.default
+        if let remoteItems = try? fileManager.contentsOfDirectory(
+            at: remoteURL,
+            includingPropertiesForKeys: [.isUbiquitousItemKey],
+            options: [.skipsHiddenFiles]
+        ) {
+            for item in remoteItems where item.pathExtension == "tsv" {
+                try? fileManager.startDownloadingUbiquitousItem(at: item)
+            }
+        }
+
+        let report = try UserDataFolderSynchronizer.synchronize(
+            localUserData: localUserData,
+            remoteFolder: remoteURL,
+            localDeviceId: deviceId()
+        )
+        let defaults = UserDefaults(suiteName: KeyboardSharedPreferences.appGroupIdentifier) ?? .standard
+        defaults.set(report.timestamp.timeIntervalSince1970, forKey: KeyboardSharedPreferences.lastSyncTimestampKey)
+        postUserFrequencyDidSync()
+        return report
     }
 }
 
@@ -417,5 +524,203 @@ struct ClipboardCapsuleStateMachine: Sendable {
         guard now - since >= autoDismissDuration else { return false }
         dismiss()
         return true
+    }
+}
+
+// MARK: - Bidirectional User Data Folder Synchronizer
+
+struct UserDataFolderSynchronizer: Sendable {
+    struct SyncReport: Equatable, Sendable {
+        let pushedLocalShard: Bool
+        let pulledRemoteShards: Int
+        let mergedCustomWords: Bool
+        let timestamp: Date
+    }
+
+    private struct SyncCustomRecord {
+        var text: String
+        var code: String
+        var weight: Int?
+        var updatedAt: Int64
+        var deleted: Bool
+    }
+
+    static func synchronize(
+        localUserData: URL,
+        remoteFolder: URL,
+        localDeviceId: String,
+        now: Int64 = Int64(Date().timeIntervalSince1970)
+    ) throws -> SyncReport {
+        let fileManager = FileManager.default
+        try fileManager.createDirectory(at: localUserData, withIntermediateDirectories: true)
+        try fileManager.createDirectory(at: remoteFolder, withIntermediateDirectories: true)
+
+        let localShardName = "user_frequency.\(localDeviceId).tsv"
+        let localShard = localUserData.appendingPathComponent(localShardName)
+        let remoteLocalShard = remoteFolder.appendingPathComponent(localShardName)
+        var pushedLocalShard = false
+        if fileManager.fileExists(atPath: localShard.path),
+           let localData = try? Data(contentsOf: localShard) {
+            let remoteData = try? Data(contentsOf: remoteLocalShard)
+            if remoteData != localData {
+                try localData.write(to: remoteLocalShard, options: .atomic)
+                pushedLocalShard = true
+            }
+        }
+
+        var pulledRemoteShards = 0
+        if let remoteItems = try? fileManager.contentsOfDirectory(
+            at: remoteFolder,
+            includingPropertiesForKeys: [.isRegularFileKey],
+            options: [.skipsHiddenFiles]
+        ) {
+            for remoteItem in remoteItems {
+                let name = remoteItem.lastPathComponent
+                guard isFrequencyShardFilename(name), name != localShardName else { continue }
+                guard let remoteData = try? Data(contentsOf: remoteItem) else { continue }
+                let localDest = localUserData.appendingPathComponent(name)
+                let localData = try? Data(contentsOf: localDest)
+                if localData != remoteData {
+                    try remoteData.write(to: localDest, options: .atomic)
+                    pulledRemoteShards += 1
+                }
+            }
+        }
+
+        let mergedCustomWords = try mergeCustomWords(
+            localUserData: localUserData,
+            remoteFolder: remoteFolder,
+            now: now
+        )
+
+        return SyncReport(
+            pushedLocalShard: pushedLocalShard,
+            pulledRemoteShards: pulledRemoteShards,
+            mergedCustomWords: mergedCustomWords,
+            timestamp: Date(timeIntervalSince1970: TimeInterval(now))
+        )
+    }
+
+    private static func isFrequencyShardFilename(_ name: String) -> Bool {
+        if name == "user_frequency.tsv" { return true }
+        return name.hasPrefix("user_frequency.") && name.hasSuffix(".tsv")
+            && name.count > "user_frequency..tsv".count
+    }
+
+    private static func isCustomWordsFileOrConflict(_ name: String) -> Bool {
+        if name == "custom_words.tsv" { return true }
+        guard name.hasSuffix(".tsv") else { return false }
+        return name.hasPrefix("custom_words ")
+            || name.hasPrefix("custom_words-")
+            || name.hasPrefix("custom_words.sync-conflict-")
+    }
+
+    private static func mergeCustomWords(
+        localUserData: URL,
+        remoteFolder: URL,
+        now: Int64
+    ) throws -> Bool {
+        let fileManager = FileManager.default
+        let localMain = localUserData.appendingPathComponent("custom_words.tsv")
+        let remoteMain = remoteFolder.appendingPathComponent("custom_words.tsv")
+
+        func collectFiles(in dir: URL) -> [URL] {
+            guard let items = try? fileManager.contentsOfDirectory(
+                at: dir,
+                includingPropertiesForKeys: [.isRegularFileKey],
+                options: [.skipsHiddenFiles]
+            ) else { return [] }
+            return items
+                .filter { isCustomWordsFileOrConflict($0.lastPathComponent) }
+                .sorted { $0.lastPathComponent < $1.lastPathComponent }
+        }
+
+        let localFiles = collectFiles(in: localUserData)
+        let remoteFiles = collectFiles(in: remoteFolder)
+        guard !localFiles.isEmpty || !remoteFiles.isEmpty else { return false }
+
+        let retentionCutoff = now - 90 * 86_400
+        var byKey = [String: SyncCustomRecord]()
+        var order = [String]()
+        var comments = [String]()
+        var seenComments = Set<String>()
+
+        func ingest(_ fileURL: URL) {
+            guard var contents = try? String(contentsOf: fileURL, encoding: .utf8) else { return }
+            if contents.hasPrefix("\u{FEFF}") { contents.removeFirst() }
+            let attrs = try? fileManager.attributesOfItem(atPath: fileURL.path)
+            let mtime = Int64((attrs?[.modificationDate] as? Date ?? Date(timeIntervalSince1970: TimeInterval(now))).timeIntervalSince1970)
+            for rawLine in contents.split(whereSeparator: \.isNewline) {
+                let line = String(rawLine)
+                let trimmed = line.trimmingCharacters(in: .whitespaces)
+                if trimmed.isEmpty { continue }
+                if trimmed.hasPrefix("#") || trimmed.hasPrefix("-") {
+                    if trimmed != "# 词条<Tab>编码<Tab>可选权重",
+                       trimmed != "# 词条<Tab>编码<Tab>权重<Tab>更新时间<Tab>已删除",
+                       seenComments.insert(line).inserted {
+                        comments.append(line)
+                    }
+                    continue
+                }
+                let fields = line.split(separator: "\t", omittingEmptySubsequences: false).map(String.init)
+                guard fields.count == 2 || fields.count == 3 || fields.count == 5 else { continue }
+                let text = fields[0].trimmingCharacters(in: .whitespacesAndNewlines)
+                let code = fields[1].trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+                guard !text.isEmpty, !code.isEmpty,
+                      code.allSatisfy({ $0.isASCII && ($0.isLetter || $0 == "'") }) else { continue }
+                let weightField = fields.count >= 3 ? fields[2].trimmingCharacters(in: .whitespaces) : ""
+                let weight: Int? = weightField.isEmpty ? nil : Int(weightField)
+                if !weightField.isEmpty && weight == nil { continue }
+                let updatedAt: Int64 = fields.count == 5
+                    ? (Int64(fields[3].trimmingCharacters(in: .whitespaces)) ?? mtime) : mtime
+                let deleted: Bool = fields.count == 5
+                    ? (fields[4].trimmingCharacters(in: .whitespaces) == "1") : false
+                let key = "\(text)\u{0}\(code)"
+                let candidate = SyncCustomRecord(text: text, code: code, weight: weight, updatedAt: updatedAt, deleted: deleted)
+                if let existing = byKey[key] {
+                    if candidate.updatedAt > existing.updatedAt ||
+                        (candidate.updatedAt == existing.updatedAt && candidate.deleted && !existing.deleted) {
+                        byKey[key] = candidate
+                    }
+                } else {
+                    byKey[key] = candidate
+                    order.append(key)
+                }
+            }
+        }
+
+        for url in localFiles { ingest(url) }
+        for url in remoteFiles { ingest(url) }
+
+        var lines = ["# 词条<Tab>编码<Tab>权重<Tab>更新时间<Tab>已删除"]
+        lines.append(contentsOf: comments)
+        for key in order {
+            guard let rec = byKey[key] else { continue }
+            if rec.deleted && rec.updatedAt < retentionCutoff { continue }
+            let weightText = rec.weight.map(String.init) ?? ""
+            lines.append("\(rec.text)\t\(rec.code)\t\(weightText)\t\(rec.updatedAt)\t\(rec.deleted ? 1 : 0)")
+        }
+        let serialized = lines.joined(separator: "\n") + "\n"
+
+        let localCurrent = try? String(contentsOf: localMain, encoding: .utf8)
+        let remoteCurrent = try? String(contentsOf: remoteMain, encoding: .utf8)
+        var changed = false
+        if localCurrent != serialized {
+            try serialized.write(to: localMain, atomically: true, encoding: .utf8)
+            changed = true
+        }
+        if remoteCurrent != serialized {
+            try serialized.write(to: remoteMain, atomically: true, encoding: .utf8)
+            changed = true
+        }
+        for url in localFiles where url.lastPathComponent != "custom_words.tsv" {
+            try? fileManager.removeItem(at: url)
+            changed = true
+        }
+        for url in remoteFiles where url.lastPathComponent != "custom_words.tsv" {
+            try? fileManager.removeItem(at: url)
+            changed = true
+        }
+        return changed
     }
 }

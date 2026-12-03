@@ -65,11 +65,11 @@ Process Exit   ──► destroy sessions ──► finalize engine
 ## 数据目录策略
 
 - Shared data：应用包内只读资源，仅含合并后的 `fy.dict.yaml`。每行为 `词条<Tab>编码<Tab>权重<Tab>来源<Tab>原始顺序`，来源为 `flypy`、`pinyin` 或 `essay`。
-- 用户词条写入 `custom_words.tsv`（`词组<Tab>编码<Tab>可选权重`），以更高基础权重参与小鹤音形排序，并在三端都原样上屏、不做繁简转换。Windows 把它以来源 `custom` 并入 C++ 引擎词库，引擎据此跳过转换。
+- 用户词条写入 `custom_words.tsv`（支持 2/3 列 `词条<Tab>编码[<Tab>权重]` 与同步 5 列 `词条<Tab>编码<Tab>权重<Tab>更新时间<Tab>已删除`），以更高基础权重参与小鹤音形排序，并在三端都原样上屏、不做繁简转换。采用基于 LWW-Element-Set 与 90 天墓碑（tombstone）的冲突合并机制：加载时自动吸收网盘/同步工具产生的冲突副本（如 `custom_words 2.tsv`、`custom_words.sync-conflict-*.tsv`），导出仍保持干净的 2/3 列活跃词条格式。Windows 把它以来源 `custom` 并入 C++ 引擎词库，引擎据此跳过转换。
 - User data：用户可写配置、用户词典、安装信息与覆盖文件。
 - Logs：独立目录并可清理；默认不含输入明文。
 
-当前路径：shared data 为应用包的 `Contents/Resources`；user data 为 `~/Library/Application Support/com.shendongchun.inputmethod.windwhisper/User`；日志为 `~/Library/Logs/com.shendongchun.inputmethod.windwhisper`。命令行集成测试使用 `/private/tmp` 隔离根目录，不读写正式用户数据。
+当前路径：shared data 为应用包的 `Contents/Resources`；macOS 默认 user data 为 `~/Library/Application Support/com.shendongchun.inputmethod.windwhisper/User`，Windows 默认为 `%LOCALAPPDATA%\WindWhisper\InputMethod`，均可在设置界面自定义为任意同步目录（切换时自动无损迁移并 LWW 合并 `custom_words.tsv`）；iOS 开启完全访问后键盘扩展将分片写入 App Group `User/`，宿主 App 通过「文件」安全书签（iCloud Drive / OneDrive / Syncthing）执行双向同步并发送 Darwin Notification 通知键盘热重载；日志为 `~/Library/Logs/com.shendongchun.inputmethod.windwhisper`。命令行集成测试使用 `/private/tmp` 隔离根目录，不读写正式用户数据。
 
 ## 输入引擎所有权
 
@@ -81,11 +81,11 @@ Process Exit   ──► destroy sessions ──► finalize engine
 
 ## 用户词频学习
 
-- iOS/macOS 的 `NativeUserFrequency` 与 Windows C++ 的 `UserFrequency` 使用 `user_frequency.tsv`，每行为 `schema<Tab>code<Tab>source-text<Tab>count`。键包含输入方案和实际输入编码；音形兼容名统一为 `flypyShape`。
-- 保存词库源文本作为词条标识，显示用简繁转换不改变该标识。有效候选提交累加一次，取消、无效索引和原始编码提交不累加；次数上限为 1,000,000,000。
-- 词频降序优先于默认候选排序，同次数保留默认顺序。Swift 有限列表在截断前重排，增量游标将当前匹配的已学习候选放在前导区并去重，因此后续批次选择也能提升至首页。被词库移除的候选不会由历史重新引入。
-- 用户目录中的稳定 sidecar 文件 `user_frequency.lock` 用于跨进程排他锁；提交在锁内读取最新记录、累加并原子替换 TSV，避免多个 TSF 宿主覆盖彼此记录。损坏行被忽略，不影响正常输入。查询以文件时间戳和大小判断是否重载；频次文件不可用时不阻断输入。
-- Windows TSF 在后台创建引擎后调用 `fy_engine_set_user_data_path`，路径与自定义词组目录一致。未配置路径的 C ABI 引擎仅在内存中学习。
+- iOS/macOS 的 `NativeUserFrequency` 与 Windows C++ 的 `UserFrequency` 采用**按设备分片（`user_frequency.<device_id>.tsv`）+ 30 天半衰期惰性指数衰减**，每行为 `schema<Tab>code<Tab>source-text<Tab>score<Tab>last_used_ts`。本机仅写入自己的分片文件（设备 ID 保存在本机 `UserDefaults` / Windows 注册表，不写入同步目录）；读取时聚合用户目录下所有设备分片（兼容只读旧版 4 列 `user_frequency.tsv`，以其 `mtime` 作为基准时间），利用指数衰减的线性可加性在无中心服务器下实现多端无冲突合并。
+- 保存词库源文本作为词条标识，显示用简繁转换不改变该标识。有效候选提交时将衰减后的旧分值加 `1.0` 并更新时间戳，落盘时自动清理衰减后低于 `0.05` 的冷门词条；取消、无效索引和原始编码提交不累加；分值上限为 `1,000,000,000`。
+- 衰减分值降序优先于默认候选排序（`1e-9` 容差内保留默认顺序）。Swift 有限列表在截断前重排，增量游标将当前匹配的已学习候选放在前导区并去重，因此后续批次选择也能提升至首页。被词库移除的候选不会由历史重新引入。
+- 本机分片配套稳定的 sidecar 锁文件 `user_frequency.<device_id>.lock` 用于同机多进程排他锁；提交在锁内读取本机分片、衰减累加、GC 淘汰并原子替换（`rename` / `MoveFileExW`）。损坏行被忽略，不影响正常输入。桌面端通过目录监听（macOS `FSEvents`/`DispatchSource`、Windows `ReadDirectoryChangesW`）热重载远端分片，iOS 通过宿主 App 激活时校验与 Darwin Notification 通知键盘扩展重载。
+- Windows TSF 在后台创建引擎后调用 `fy_engine_set_device_id` 与 `fy_engine_set_user_data_path`，路径与自定义词组目录一致。未配置路径的 C ABI 引擎仅在内存中学习。
 - 回归：`Scripts/test-user-frequency.sh macos`、`Scripts/test-user-frequency.sh ios [device]`，以及 CMake/CTest 的 `user_frequency`；iOS 候选全套脚本也包含词频测试。
 
 ## M3 输入闭环

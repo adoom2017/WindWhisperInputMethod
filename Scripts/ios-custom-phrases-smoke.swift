@@ -99,6 +99,41 @@ struct IOSCustomPhrasesSmoke {
             CustomWordEntry(text: "𰻞𠮷★", code: "zz")
         ]))
         try check(candidates(.flypy).first == "𰻞𠮷★")
-        print("PASS: persistence, normalization, duplicate rejection, schema isolation, edit, delete and unrestricted custom characters")
+
+        // LWW tombstone persistence, conflict-copy absorption, and 90-day expiry.
+        let syncDir = root.appendingPathComponent("lww-sync")
+        try FileManager.default.createDirectory(at: syncDir, withIntermediateDirectories: true)
+        let syncStore = CustomWordsStore(fileURL: syncDir.appendingPathComponent("custom_words.tsv"))
+        let nowTs: Int64 = 1_764_681_600
+        let syncDoc = try syncStore.save(CustomWordsDocument(comments: [], entries: [
+            CustomWordEntry(text: "保留词", code: "blc", updatedAt: nowTs),
+            CustomWordEntry(text: "待删词", code: "dsc", updatedAt: nowTs)
+        ]), now: nowTs)
+        try check(syncDoc.entries.count == 2)
+
+        // Delete "待删词" locally -> emits tombstone.
+        let afterDelete = try syncStore.save(CustomWordsDocument(comments: [], entries: [
+            syncDoc.entries[0]
+        ]), now: nowTs + 100)
+        try check(afterDelete.entries.map(\.text) == ["保留词"])
+        try check(afterDelete.tombstones.map(\.text) == ["待删词"])
+
+        // Simulate cloud conflict copies: older add of "待删词" must NOT resurrect it;
+        // newer add of "复活词" vs older tombstone MUST keep it; expired tombstone (>90d) is pruned.
+        let conflict1 = syncDir.appendingPathComponent("custom_words 2.tsv")
+        let conflict2 = syncDir.appendingPathComponent("custom_words.sync-conflict-20261203.tsv")
+        let oldTs = nowTs - 95 * 86_400
+        try "待删词\tdsc\t\t\(nowTs + 50)\t0\n复活词\tfhc\t\t\(nowTs + 200)\t0\n过期墓碑\tgqmb\t\t\(oldTs)\t1\n"
+            .write(to: conflict1, atomically: true, encoding: .utf8)
+        try "复活词\tfhc\t\t\(nowTs + 120)\t1\n"
+            .write(to: conflict2, atomically: true, encoding: .utf8)
+
+        let reconciled = try syncStore.load(now: nowTs + 300)
+        try check(reconciled.entries.map(\.text) == ["保留词", "复活词"])
+        try check(reconciled.tombstones.map(\.text) == ["待删词"])
+        try check(!FileManager.default.fileExists(atPath: conflict1.path))
+        try check(!FileManager.default.fileExists(atPath: conflict2.path))
+
+        print("PASS: persistence, normalization, duplicate rejection, schema isolation, edit, delete, LWW conflict absorption, and unrestricted custom characters")
     }
 }

@@ -11,7 +11,13 @@
 
 namespace fengyu {
 
+std::wstring DefaultDataDirectory();
+std::wstring CustomSyncDirectory();
+bool SetCustomSyncDirectory(const std::wstring &directory);
 std::wstring DataDirectory();
+bool MigrateSyncData(const std::wstring &from_dir,
+                     const std::wstring &to_dir,
+                     std::wstring *error_message = nullptr);
 std::filesystem::path AppRulesFilePath();
 
 // Returns the normalized lowercase executable basename of the host process
@@ -23,6 +29,8 @@ std::wstring Utf8ToWideString(std::string_view utf8);
 std::string WideToUtf8String(std::wstring_view wide);
 
 // General settings persisted in HKCU\Software\WindWhisper\InputMethod.
+std::string DeviceId();
+
 bool Traditional();
 bool SetTraditional(bool value);
 

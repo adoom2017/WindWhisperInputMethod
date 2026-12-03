@@ -100,6 +100,7 @@ struct FengYuSettingsSnapshot: Equatable, Sendable {
     var candidatePadding: Int = 4
     var chineseFontName: String = ""
     var englishFontName: String = ""
+    var syncDirectoryPath: String = ""
 
     static let defaults = FengYuSettingsSnapshot(
         schema: .flypy,
@@ -118,6 +119,10 @@ struct FengYuSettingsSnapshot: Equatable, Sendable {
     }
 
     static func normalizedFontName(_ value: String) -> String {
+        value.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    static func normalizedSyncDirectoryPath(_ value: String) -> String {
         value.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
@@ -173,6 +178,7 @@ final class FengYuSettingsStore: @unchecked Sendable {
         static let padding = "settings.candidatePadding.v1"
         static let chineseFontName = "settings.chineseFontName.v1"
         static let englishFontName = "settings.englishFontName.v1"
+        static let syncDirectoryPath = InputServicePaths.customSyncDirectoryKey
 
         static let allKeys = [
             schema,
@@ -189,6 +195,7 @@ final class FengYuSettingsStore: @unchecked Sendable {
             padding,
             chineseFontName,
             englishFontName,
+            syncDirectoryPath,
         ]
     }
 
@@ -238,6 +245,9 @@ final class FengYuSettingsStore: @unchecked Sendable {
             )
             newValue.englishFontName = FengYuSettingsSnapshot.normalizedFontName(
                 newValue.englishFontName
+            )
+            newValue.syncDirectoryPath = FengYuSettingsSnapshot.normalizedSyncDirectoryPath(
+                newValue.syncDirectoryPath
             )
             guard newValue != oldValue else {
                 return false
@@ -295,6 +305,10 @@ final class FengYuSettingsStore: @unchecked Sendable {
             englishFontName: FengYuSettingsSnapshot.normalizedFontName(
                 defaults.string(forKey: Key.englishFontName)
                     ?? FengYuSettingsSnapshot.defaults.englishFontName
+            ),
+            syncDirectoryPath: FengYuSettingsSnapshot.normalizedSyncDirectoryPath(
+                defaults.string(forKey: Key.syncDirectoryPath)
+                    ?? FengYuSettingsSnapshot.defaults.syncDirectoryPath
             )
         )
     }
@@ -329,6 +343,14 @@ final class FengYuSettingsStore: @unchecked Sendable {
             FengYuSettingsSnapshot.normalizedFontName(snapshot.englishFontName),
             forKey: Key.englishFontName
         )
+        let normalizedSync = FengYuSettingsSnapshot.normalizedSyncDirectoryPath(
+            snapshot.syncDirectoryPath
+        )
+        if normalizedSync.isEmpty {
+            defaults.removeObject(forKey: Key.syncDirectoryPath)
+        } else {
+            defaults.set(normalizedSync, forKey: Key.syncDirectoryPath)
+        }
     }
 
     private func intValue(forKey key: String) -> Int? {
@@ -368,6 +390,51 @@ final class FengYuSettingsStore: @unchecked Sendable {
             return nil
         }
         return defaults.bool(forKey: key)
+    }
+}
+
+enum UserDataMigrator {
+    static func migrate(from sourceDir: URL, to targetDir: URL) throws {
+        let source = sourceDir.standardizedFileURL
+        let target = targetDir.standardizedFileURL
+        guard source != target else { return }
+
+        let fileManager = FileManager.default
+        guard fileManager.fileExists(atPath: source.path) else { return }
+        try fileManager.createDirectory(at: target, withIntermediateDirectories: true)
+
+        if let items = try? fileManager.contentsOfDirectory(
+            at: source,
+            includingPropertiesForKeys: [.isRegularFileKey],
+            options: [.skipsHiddenFiles]
+        ) {
+            for item in items {
+                let name = item.lastPathComponent
+                let isFrequency = name == "user_frequency.tsv"
+                    || (name.hasPrefix("user_frequency.") && name.hasSuffix(".tsv"))
+                let isRules = name == "app_rules.tsv"
+                guard isFrequency || isRules else { continue }
+                let dest = target.appendingPathComponent(name)
+                if !fileManager.fileExists(atPath: dest.path) {
+                    try fileManager.copyItem(at: item, to: dest)
+                }
+            }
+        }
+
+        let sourceCustom = source.appendingPathComponent("custom_words.tsv")
+        let targetCustom = target.appendingPathComponent("custom_words.tsv")
+        if fileManager.fileExists(atPath: sourceCustom.path) {
+            if !fileManager.fileExists(atPath: targetCustom.path) {
+                try fileManager.copyItem(at: sourceCustom, to: targetCustom)
+            } else {
+                let tempConflict = target.appendingPathComponent("custom_words-local-migration.tsv")
+                if fileManager.fileExists(atPath: tempConflict.path) {
+                    try fileManager.removeItem(at: tempConflict)
+                }
+                try fileManager.copyItem(at: sourceCustom, to: tempConflict)
+                _ = try CustomWordsStore(fileURL: targetCustom).load()
+            }
+        }
     }
 }
 

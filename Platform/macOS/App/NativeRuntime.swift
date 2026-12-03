@@ -9,6 +9,67 @@ struct NativeRuntimeDiagnosticStatus: Sendable {
     let logDirectoryExists: Bool
 }
 
+private final class UserDataDirectoryWatcher {
+    private let queue = DispatchQueue(label: "com.windwhisper.userDataWatcher", qos: .utility)
+    private var fileDescriptor: Int32 = -1
+    private var source: DispatchSourceFileSystemObject?
+    private var pendingReload: DispatchWorkItem?
+    private let onChange: @Sendable () -> Void
+
+    init(directory: URL, onChange: @escaping @Sendable () -> Void) {
+        self.onChange = onChange
+        let fd = open(directory.path, O_EVTONLY)
+        guard fd >= 0 else { return }
+        self.fileDescriptor = fd
+        let source = DispatchSource.makeFileSystemObjectSource(
+            fileDescriptor: fd,
+            eventMask: [.write, .rename, .extend],
+            queue: queue
+        )
+        source.setEventHandler { [weak self] in
+            self?.scheduleReload()
+        }
+        source.setCancelHandler { [fd] in
+            close(fd)
+        }
+        self.source = source
+        source.resume()
+    }
+
+    deinit {
+        let pending = pendingReload
+        let src = source
+        pendingReload = nil
+        source = nil
+        fileDescriptor = -1
+        queue.async {
+            pending?.cancel()
+            src?.cancel()
+        }
+    }
+
+    func stop() {
+        let pending = pendingReload
+        let src = source
+        pendingReload = nil
+        source = nil
+        fileDescriptor = -1
+        queue.async {
+            pending?.cancel()
+            src?.cancel()
+        }
+    }
+
+    private func scheduleReload() {
+        pendingReload?.cancel()
+        let work = DispatchWorkItem { [onChange] in
+            onChange()
+        }
+        pendingReload = work
+        queue.asyncAfter(deadline: .now() + .milliseconds(300), execute: work)
+    }
+}
+
 final class NativeRuntime: @unchecked Sendable {
     static let shared = NativeRuntime()
 
@@ -18,6 +79,7 @@ final class NativeRuntime: @unchecked Sendable {
         category: "NativeRuntime"
     )
     private var service: InputService?
+    private var userDataWatcher: UserDataDirectoryWatcher?
     private var startupAttempted = false
     private var startupErrorDescription: String?
 
@@ -39,6 +101,10 @@ final class NativeRuntime: @unchecked Sendable {
         do {
             let service = try InputService(paths: .applicationDefaults())
             self.service = service
+            self.userDataWatcher?.stop()
+            self.userDataWatcher = UserDataDirectoryWatcher(directory: service.paths.userData) { [weak service] in
+                service?.reloadUserFrequency()
+            }
             logger.notice("windwhisper input engine is ready")
             return true
         } catch {
@@ -77,6 +143,10 @@ final class NativeRuntime: @unchecked Sendable {
 
         stateLock.lock()
         service = refreshedService
+        userDataWatcher?.stop()
+        userDataWatcher = UserDataDirectoryWatcher(directory: refreshedService.paths.userData) { [weak refreshedService] in
+            refreshedService?.reloadUserFrequency()
+        }
         startupAttempted = true
         startupErrorDescription = nil
         stateLock.unlock()
@@ -105,6 +175,8 @@ final class NativeRuntime: @unchecked Sendable {
 
     func stop() {
         stateLock.lock()
+        userDataWatcher?.stop()
+        userDataWatcher = nil
         service = nil
         stateLock.unlock()
         logger.notice("windwhisper input engine stopped")

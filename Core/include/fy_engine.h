@@ -46,6 +46,12 @@ FY_API fy_engine *fy_engine_create(const char *dictionary_utf8, size_t length);
 // Configure before creating sessions. UTF-8 directory; history is shared by
 // processes using that directory. Without a path, learning is memory-only.
 FY_API int fy_engine_set_user_data_path(fy_engine *engine, const char *path, size_t length);
+// Configure the machine-local device shard identifier (e.g. "win-a1b2c3d4")
+// used for sharded user_frequency.<device_id>.tsv writes. Must be called before
+// or alongside fy_engine_set_user_data_path.
+FY_API int fy_engine_set_device_id(fy_engine *engine, const char *device_id, size_t length);
+// Force rescanning user frequency shards in the configured user data directory.
+FY_API void fy_engine_reload_user_frequency(fy_engine *engine);
 FY_API void fy_engine_destroy(fy_engine *engine);
 FY_API fy_session *fy_session_create(fy_engine *engine);
 FY_API void fy_session_destroy(fy_session *session);

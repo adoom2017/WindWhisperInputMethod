@@ -1,7 +1,10 @@
 import SwiftUI
+import UniformTypeIdentifiers
 
 @main
 struct WindWhisperApp: App {
+    @Environment(\.scenePhase) private var scenePhase
+
     init() {
         let sharedDefaults = UserDefaults(suiteName: KeyboardSharedPreferences.appGroupIdentifier)
             ?? .standard
@@ -9,12 +12,32 @@ struct WindWhisperApp: App {
            let legacySchema = UserDefaults.standard.string(forKey: KeyboardSharedPreferences.schemaKey) {
             sharedDefaults.set(legacySchema, forKey: KeyboardSharedPreferences.schemaKey)
         }
+        _ = KeyboardSharedStorage.deviceId()
     }
 
     var body: some Scene {
         WindowGroup {
             SettingsView()
+                .task {
+                    Self.reconcileSyncedUserData()
+                }
+                .onChange(of: scenePhase) { _, phase in
+                    if phase == .active {
+                        Self.reconcileSyncedUserData()
+                    }
+                }
         }
+    }
+
+    private static func reconcileSyncedUserData() {
+        if (try? KeyboardSharedStorage.synchronizeConfiguredFolder()) != nil {
+            return
+        }
+        if let userData = try? KeyboardSharedStorage.userDataURL() {
+            let store = CustomWordsStore(fileURL: userData.appendingPathComponent("custom_words.tsv"))
+            _ = try? store.load()
+        }
+        KeyboardSharedStorage.postUserFrequencyDidSync()
     }
 }
 
@@ -105,8 +128,11 @@ struct SettingsView: View {
                     NavigationLink("自定义词组") {
                         CustomPhrasesView()
                     }
+                    NavigationLink("多端数据同步") {
+                        SyncSettingsView()
+                    }
                 } footer: {
-                    Text("自定义词组仅在小鹤音形方案下生效。")
+                    Text("自定义词组仅在小鹤音形方案下生效；多端数据同步支持 iCloud Drive、OneDrive 等“文件”目录。")
                 }
 
                 Section {
@@ -203,5 +229,122 @@ private struct SetupStep: View {
             Text(text)
         }
         .accessibilityElement(children: .combine)
+    }
+}
+
+private struct SyncSettingsView: View {
+    @State private var folderName = KeyboardSharedStorage.syncFolderName()
+    @State private var lastSyncDate = KeyboardSharedStorage.lastSyncDate()
+    @State private var isPickingFolder = false
+    @State private var statusMessage: String?
+    @State private var errorMessage: String?
+
+    var body: some View {
+        Form {
+            Section {
+                LabeledContent("本机分片 ID") {
+                    Text(KeyboardSharedStorage.deviceId())
+                        .font(.footnote.monospaced())
+                        .foregroundStyle(.secondary)
+                        .textSelection(.enabled)
+                }
+                LabeledContent("同步文件夹") {
+                    Text(folderName ?? "未配置")
+                        .foregroundStyle(folderName == nil ? .secondary : .primary)
+                }
+                if let lastSyncDate {
+                    LabeledContent("上次同步") {
+                        Text(lastSyncDate.formatted(date: .abbreviated, time: .shortened))
+                            .foregroundStyle(.secondary)
+                    }
+                }
+            } header: {
+                Text("同步状态")
+            } footer: {
+                Text("词频将写入 user_frequency.\(KeyboardSharedStorage.deviceId()).tsv，需在系统键盘设置中开启“允许完全访问”以便键盘与宿主 App 共享词频分片。")
+            }
+
+            Section {
+                Button("选择同步文件夹（iCloud Drive / 网盘）") {
+                    isPickingFolder = true
+                }
+                if folderName != nil {
+                    Button("立即同步") {
+                        runSyncNow()
+                    }
+                    Button("断开同步目录", role: .destructive) {
+                        KeyboardSharedStorage.clearSyncFolder()
+                        folderName = nil
+                        lastSyncDate = nil
+                        errorMessage = nil
+                        statusMessage = "已断开同步目录，本地数据仍保留。"
+                    }
+                }
+            }
+
+            if let statusMessage {
+                Section {
+                    Text(statusMessage)
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                }
+            }
+
+            if let errorMessage {
+                Section {
+                    Text(errorMessage)
+                        .font(.footnote)
+                        .foregroundStyle(.red)
+                }
+            }
+
+            Section("跨端配置方法") {
+                Text("1. 在 Mac 或 Windows 的“风语设置 → 数据同步”中选择同一个网盘文件夹（如 iCloud Drive、OneDrive 或 Syncthing 目录）。")
+                Text("2. 在本页面选择同一个文件夹；每次打开风语 App 时会自动拉取远端分片、推送本机分片并按最新时间合并自定义词组。")
+            }
+            .font(.footnote)
+            .foregroundStyle(.secondary)
+        }
+        .navigationTitle("多端数据同步")
+        .fileImporter(
+            isPresented: $isPickingFolder,
+            allowedContentTypes: [.folder],
+            allowsMultipleSelection: false
+        ) { result in
+            switch result {
+            case let .success(urls):
+                guard let url = urls.first else { return }
+                do {
+                    try KeyboardSharedStorage.saveSyncFolder(url: url)
+                    folderName = KeyboardSharedStorage.syncFolderName()
+                    runSyncNow()
+                } catch {
+                    errorMessage = "无法保存同步文件夹权限：\(error.localizedDescription)"
+                    statusMessage = nil
+                }
+            case let .failure(error):
+                errorMessage = "选择文件夹失败：\(error.localizedDescription)"
+                statusMessage = nil
+            }
+        }
+    }
+
+    private func runSyncNow() {
+        do {
+            if let report = try KeyboardSharedStorage.synchronizeConfiguredFolder() {
+                lastSyncDate = report.timestamp
+                errorMessage = nil
+                statusMessage = "同步完成：拉取 \(report.pulledRemoteShards) 个远端分片"
+                    + (report.pushedLocalShard ? "，已上传本机分片" : "")
+                    + (report.mergedCustomWords ? "，已合并自定义词组" : "")
+                    + "。"
+            } else {
+                statusMessage = "请先选择同步文件夹。"
+                errorMessage = nil
+            }
+        } catch {
+            errorMessage = "同步失败：\(error.localizedDescription)"
+            statusMessage = nil
+        }
     }
 }

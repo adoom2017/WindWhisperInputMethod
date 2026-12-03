@@ -33,6 +33,7 @@ enum M7SmokeTest {
             print("appInputModeRulesAndMemory=passed")
             print("settingsMenu=passed")
             print("settingsMenuCommandRouting=passed")
+            print("syncDirectoryAndMigration=passed")
             print("sanitizedDiagnostics=passed")
             print("restoreDefaults=passed")
             return EXIT_SUCCESS
@@ -90,6 +91,7 @@ enum M7SmokeTest {
             $0.candidatePadding = 8
             $0.chineseFontName = "Songti SC"
             $0.englishFontName = "Menlo"
+            $0.syncDirectoryPath = "/tmp/windwhisper-sync-test"
         }
         let expected = FengYuSettingsSnapshot(
             schema: .fullPinyin,
@@ -105,7 +107,8 @@ enum M7SmokeTest {
             candidateCornerRadius: 12,
             candidatePadding: 8,
             chineseFontName: "Songti SC",
-            englishFontName: "Menlo"
+            englishFontName: "Menlo",
+            syncDirectoryPath: "/tmp/windwhisper-sync-test"
         )
         guard FengYuSettingsStore(defaults: defaults).snapshot == expected,
             changeCount.value == 1
@@ -143,6 +146,7 @@ enum M7SmokeTest {
         try verifyMenu(store: store)
         try verifyDiagnostics(settings: store.snapshot)
         try verifyRuntimeErrorDescription()
+        try verifySyncDirectoryAndMigration()
 
         guard let resources = Bundle.main.resourceURL else {
             throw InputEngineError.missingBundledData
@@ -574,6 +578,40 @@ enum M7SmokeTest {
             !diagnostics.localizedCaseInsensitiveContains("input engine")
         else {
             throw InputEngineError.smokeAssertion("diagnostics contain a legacy product name")
+        }
+    }
+
+    private static func verifySyncDirectoryAndMigration() throws {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("windwhisper-m7-sync-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let src = root.appendingPathComponent("src", isDirectory: true)
+        let dst = root.appendingPathComponent("dst", isDirectory: true)
+        try FileManager.default.createDirectory(at: src, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: dst, withIntermediateDirectories: true)
+
+        try "fullPinyin\td\t电\t5\t1764681600\n"
+            .write(to: src.appendingPathComponent("user_frequency.macos-src.tsv"), atomically: true, encoding: .utf8)
+        let srcStore = CustomWordsStore(fileURL: src.appendingPathComponent("custom_words.tsv"))
+        _ = try srcStore.save(CustomWordsDocument(comments: [], entries: [
+            CustomWordEntry(text: "源词条", code: "yct", updatedAt: 1000),
+            CustomWordEntry(text: "共享词", code: "gxc", updatedAt: 1000),
+        ]), now: 1000)
+
+        let dstStore = CustomWordsStore(fileURL: dst.appendingPathComponent("custom_words.tsv"))
+        _ = try dstStore.save(CustomWordsDocument(comments: [], entries: [
+            CustomWordEntry(text: "目标词", code: "mbc", updatedAt: 1500),
+            CustomWordEntry(text: "共享词", code: "gxc", updatedAt: 2000),
+        ]), now: 2000)
+
+        try UserDataMigrator.migrate(from: src, to: dst)
+        guard FileManager.default.fileExists(atPath: dst.appendingPathComponent("user_frequency.macos-src.tsv").path) else {
+            throw InputEngineError.smokeAssertion("sync migration did not copy frequency shard")
+        }
+        let merged = try dstStore.load(now: 2500)
+        let texts = Set(merged.entries.map(\.text))
+        guard texts == ["源词条", "共享词", "目标词"] else {
+            throw InputEngineError.smokeAssertion("sync migration did not LWW-merge custom_words.tsv")
         }
     }
 

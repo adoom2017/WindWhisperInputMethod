@@ -26,12 +26,25 @@ enum InputEngineError: Error, LocalizedError {
 }
 
 struct InputServicePaths: Sendable {
+    static let customSyncDirectoryKey = "WindWhisperSyncDirectoryPath"
+
     let sharedData: URL
     let userData: URL
     /// Static/custom dictionary data. This may live in an App Group and is
     /// intentionally separate from writable runtime data in `userData`.
     let customWords: URL?
     let logs: URL
+
+#if os(macOS)
+    static func defaultUserDataURL() -> URL {
+        let identifier = InputEnginePlatform.persistentDataIdentifier
+        return FileManager.default.homeDirectoryForCurrentUser
+            .appendingPathComponent("Library", isDirectory: true)
+            .appendingPathComponent("Application Support", isDirectory: true)
+            .appendingPathComponent(identifier, isDirectory: true)
+            .appendingPathComponent("User", isDirectory: true)
+    }
+#endif
 
     static func applicationDefaults(bundle: Bundle = .main) throws -> Self {
         guard let resources = bundle.resourceURL else {
@@ -59,7 +72,18 @@ struct InputServicePaths: Sendable {
         let logsRoot = applicationSupport.appendingPathComponent("Logs", isDirectory: true)
         #endif
         let root = applicationSupport.appendingPathComponent(identifier, isDirectory: true)
+        #if os(macOS)
+        let suiteDefaults = UserDefaults(suiteName: identifier)
+        let rawCustomPath = (suiteDefaults?.string(forKey: Self.customSyncDirectoryKey)
+            ?? UserDefaults.standard.string(forKey: Self.customSyncDirectoryKey)
+            ?? "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let userData = rawCustomPath.isEmpty
+            ? root.appendingPathComponent("User", isDirectory: true)
+            : URL(fileURLWithPath: (rawCustomPath as NSString).expandingTildeInPath, isDirectory: true)
+        #else
         let userData = root.appendingPathComponent("User", isDirectory: true)
+        #endif
         return Self(
             sharedData: sharedData,
             userData: userData,
@@ -544,7 +568,7 @@ private final class NativeDictionary: @unchecked Sendable {
         schema == .flypy && customShapeTexts.contains(text)
     }
 
-    func candidates(for code: String, schema: FengYuSchema, limit: Int = 100, frequencies: [String: Int] = [:]) -> [String] {
+    func candidates(for code: String, schema: FengYuSchema, limit: Int = 100, frequencies: [String: Double] = [:]) -> [String] {
 #if os(iOS)
         candidateCacheLock.lock()
         defer { candidateCacheLock.unlock() }
@@ -578,7 +602,7 @@ private final class NativeDictionary: @unchecked Sendable {
         var matches = [NativeDictionaryEntry]()
         var index = start
         while index < entries.count, entries[index].code.hasPrefix(normalized) {
-            if index - start < 20_000 || frequencies[entries[index].text, default: 0] > 0 {
+            if index - start < 20_000 || frequencies[entries[index].text, default: 0] >= UserFrequencyDecay.pruneThreshold {
                 matches.append(entries[index])
             }
             index += 1
@@ -634,7 +658,7 @@ private final class NativeDictionary: @unchecked Sendable {
         }
         let personalized = frequencies.isEmpty ? rankedMatches : rankedMatches.enumerated().sorted {
             let lhs = frequencies[$0.element, default: 0], rhs = frequencies[$1.element, default: 0]
-            return lhs != rhs ? lhs > rhs : $0.offset < $1.offset
+            return abs(lhs - rhs) > 1e-9 ? lhs > rhs : $0.offset < $1.offset
         }.map(\.element)
         for text in personalized where seen.insert(text).inserted {
             result.append(text)
@@ -657,7 +681,7 @@ private final class NativeDictionary: @unchecked Sendable {
         return result
     }
 
-    func makeCandidateCursor(for code: String, schema: FengYuSchema, frequencies: [String: Int] = [:]) -> CandidateCursor {
+    func makeCandidateCursor(for code: String, schema: FengYuSchema, frequencies: [String: Double] = [:]) -> CandidateCursor {
         candidateCacheLock.lock()
         let index: RankedIndex = schema == .flypy ? shapeRankedIndex
             : schema == .fullPinyin ? pinyinRankedIndex : phoneticRankedIndex
@@ -680,7 +704,7 @@ private final class NativeDictionary: @unchecked Sendable {
         var personalizedLeading = [String]()
         if !frequencies.isEmpty {
             let learnedEntries = entries[start..<end].enumerated().filter {
-                frequencies[$0.element.text, default: 0] > 0
+                frequencies[$0.element.text, default: 0] >= UserFrequencyDecay.pruneThreshold
             }.sorted {
                 let lhs = $0.element, rhs = $1.element
                 let lc = lhs.code == normalized && custom.contains(lhs.text)
@@ -695,11 +719,11 @@ private final class NativeDictionary: @unchecked Sendable {
             }.map { $0.element.text }
             var seen = Set<String>()
             let base = (leading + learnedEntries).filter {
-                frequencies[$0, default: 0] > 0 && seen.insert($0).inserted
+                frequencies[$0, default: 0] >= UserFrequencyDecay.pruneThreshold && seen.insert($0).inserted
             }
             personalizedLeading = base.enumerated().sorted {
                 let lhs = frequencies[$0.element, default: 0], rhs = frequencies[$1.element, default: 0]
-                return lhs != rhs ? lhs > rhs : $0.offset < $1.offset
+                return abs(lhs - rhs) > 1e-9 ? lhs > rhs : $0.offset < $1.offset
             }.map(\.element)
         }
         return CandidateCursor(index: index, code: normalized,
@@ -820,19 +844,126 @@ private final class NativeDictionary: @unchecked Sendable {
             .map(\.1)
     }
 
+    private static func isCustomWordsConflictFilename(_ name: String) -> Bool {
+        guard name != "custom_words.tsv", name.hasSuffix(".tsv") else { return false }
+        return name.hasPrefix("custom_words ") ||
+               name.hasPrefix("custom_words-") ||
+               name.hasPrefix("custom_words.sync-conflict-")
+    }
+
+    private static func reconcileCustomWordsConflictsIfNeeded(at url: URL) {
+        guard url.lastPathComponent == "custom_words.tsv" else { return }
+        let dir = url.deletingLastPathComponent()
+        guard let items = try? FileManager.default.contentsOfDirectory(
+            at: dir,
+            includingPropertiesForKeys: [.isRegularFileKey, .contentModificationDateKey],
+            options: [.skipsHiddenFiles]
+        ) else { return }
+        let conflicts = items.filter { isCustomWordsConflictFilename($0.lastPathComponent) }
+        guard !conflicts.isEmpty else { return }
+
+        struct SyncRecord {
+            var text: String
+            var code: String
+            var weight: Int?
+            var updatedAt: Int64
+            var deleted: Bool
+        }
+
+        let nowTs = Int64(Date().timeIntervalSince1970)
+        let retentionCutoff = nowTs - 90 * 86_400
+        var merged = [String: SyncRecord]()
+        var comments = [String]()
+        var seenComments = Set<String>()
+
+        func parseFile(_ fileURL: URL, collectComments: Bool) {
+            guard let raw = try? String(contentsOf: fileURL, encoding: .utf8) else { return }
+            let attrs = try? FileManager.default.attributesOfItem(atPath: fileURL.path)
+            let mtime = Int64((attrs?[.modificationDate] as? Date ?? Date()).timeIntervalSince1970)
+            var contents = raw
+            if contents.hasPrefix("\u{FEFF}") { contents.removeFirst() }
+            for rawLine in contents.split(whereSeparator: \.isNewline) {
+                let line = String(rawLine)
+                let trimmed = line.trimmingCharacters(in: .whitespaces)
+                if trimmed.isEmpty { continue }
+                if trimmed.hasPrefix("#") || trimmed.hasPrefix("-") {
+                    if collectComments,
+                       trimmed != "# 词条<Tab>编码<Tab>可选权重",
+                       trimmed != "# 词条<Tab>编码<Tab>权重<Tab>更新时间<Tab>已删除",
+                       seenComments.insert(line).inserted {
+                        comments.append(line)
+                    }
+                    continue
+                }
+                let fields = line.split(separator: "\t", omittingEmptySubsequences: false).map(String.init)
+                guard fields.count == 2 || fields.count == 3 || fields.count == 5 else { continue }
+                let text = fields[0].trimmingCharacters(in: .whitespacesAndNewlines)
+                let code = fields[1].trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+                guard !text.isEmpty, !code.isEmpty,
+                      code.allSatisfy({ $0.isASCII && ($0.isLetter || $0 == "'") }) else { continue }
+                let weight: Int? = fields.count >= 3 && !fields[2].trimmingCharacters(in: .whitespaces).isEmpty
+                    ? Int(fields[2].trimmingCharacters(in: .whitespaces)) : nil
+                if fields.count >= 3, !fields[2].trimmingCharacters(in: .whitespaces).isEmpty, weight == nil { continue }
+                let updatedAt: Int64 = fields.count == 5
+                    ? (Int64(fields[3].trimmingCharacters(in: .whitespaces)) ?? mtime) : mtime
+                let deleted: Bool = fields.count == 5
+                    ? (fields[4].trimmingCharacters(in: .whitespaces) == "1") : false
+                let key = "\(text)\u{0}\(code)"
+                let candidate = SyncRecord(text: text, code: code, weight: weight, updatedAt: updatedAt, deleted: deleted)
+                if let existing = merged[key] {
+                    if candidate.updatedAt > existing.updatedAt ||
+                        (candidate.updatedAt == existing.updatedAt && candidate.deleted && !existing.deleted) {
+                        merged[key] = candidate
+                    }
+                } else {
+                    merged[key] = candidate
+                }
+            }
+        }
+
+        if FileManager.default.fileExists(atPath: url.path) {
+            parseFile(url, collectComments: true)
+        }
+        for conflict in conflicts.sorted(by: { $0.lastPathComponent < $1.lastPathComponent }) {
+            parseFile(conflict, collectComments: false)
+        }
+
+        let retained = merged.values
+            .filter { !$0.deleted || $0.updatedAt >= retentionCutoff }
+            .sorted { ($0.code, $0.text) < ($1.code, $1.text) }
+        var lines = ["# 词条<Tab>编码<Tab>权重<Tab>更新时间<Tab>已删除"]
+        lines.append(contentsOf: comments)
+        for rec in retained {
+            let w = rec.weight.map(String.init) ?? ""
+            lines.append("\(rec.text)\t\(rec.code)\t\(w)\t\(rec.updatedAt)\t\(rec.deleted ? 1 : 0)")
+        }
+        let output = lines.joined(separator: "\n") + "\n"
+        if (try? output.write(to: url, atomically: true, encoding: .utf8)) != nil {
+            for conflict in conflicts {
+                try? FileManager.default.removeItem(at: conflict)
+            }
+        }
+    }
+
     private static func readCodedEntries(at url: URL, baseWeight: Int) throws -> [NativeDictionaryEntry] {
-        let contents = try String(contentsOf: url, encoding: .utf8)
+        reconcileCustomWordsConflictsIfNeeded(at: url)
+        var contents = try String(contentsOf: url, encoding: .utf8)
+        if contents.hasPrefix("\u{FEFF}") { contents.removeFirst() }
         var entries = [NativeDictionaryEntry]()
         for line in contents.split(whereSeparator: \.isNewline) {
             if line.isEmpty || line.first == "#" || line.first == "-" { continue }
             let fields = line.split(separator: "\t", omittingEmptySubsequences: false)
-            guard fields.count >= 2 else { continue }
+            guard fields.count == 2 || fields.count == 3 || fields.count == 5 else { continue }
+            if fields.count == 5 && fields[4].trimmingCharacters(in: .whitespaces) == "1" {
+                continue
+            }
             let text = String(fields[0])
             let code = String(fields[1]).lowercased()
             guard !text.isEmpty, !code.isEmpty,
                 code.allSatisfy({ $0.isASCII && ($0.isLetter || $0 == "'") })
             else { continue }
-            let explicitWeight = fields.count > 2 ? Int(fields[2]) : nil
+            let weightField = fields.count >= 3 ? fields[2].trimmingCharacters(in: .whitespaces) : ""
+            let explicitWeight = weightField.isEmpty ? nil : Int(weightField)
             entries.append(NativeDictionaryEntry(
                 text: text,
                 code: code,
@@ -928,49 +1059,240 @@ struct InputEngineDiagnostics: Equatable, Sendable {
     let residentMemoryBytes: UInt64
 }
 
-// A separate lock file survives atomic replacement of the TSV. Re-read under
-// that lock before incrementing so separate keyboard/IME processes merge counts.
-private final class NativeUserFrequency {
-    private let url: URL
-    private let lockURL: URL
-    private let lock = NSLock()
-    private var counts = [String: Int]()
-    private var stamp: Date?
-    private var byteCount: UInt64?
+enum UserFrequencyDecay {
+    static let halfLifeSeconds: Double = 30.0 * 86_400.0
+    static let pruneThreshold: Double = 0.05
+    static let maxScore: Double = 1_000_000_000.0
+    private static let dayFactor: Double = 0.97715996843424565
+    private static let hourFactor: Double = 0.99903775883378300
+    private static let ln2PerSecond: Double = 2.674615808005474e-7
 
-    init(userData: URL) {
-        url = userData.appendingPathComponent("user_frequency.tsv")
-        lockURL = userData.appendingPathComponent("user_frequency.lock")
-        reload()
+    static let dayDecay: [Double] = {
+        var table = [Double]()
+        table.reserveCapacity(366)
+        var value = 1.0
+        for _ in 0..<366 {
+            table.append(value)
+            value *= dayFactor
+        }
+        return table
+    }()
+
+    static let hourDecay: [Double] = {
+        var table = [Double]()
+        table.reserveCapacity(24)
+        var value = 1.0
+        for _ in 0..<24 {
+            table.append(value)
+            value *= hourFactor
+        }
+        return table
+    }()
+
+    static func decayScore(_ score: Double, lastUsedTs: Int64, nowTs: Int64) -> Double {
+        guard score > 0, score.isFinite else { return 0 }
+        let dt = nowTs - lastUsedTs
+        if dt <= 0 { return score }
+        let totalHours = dt / 3600
+        let days = totalHours / 24
+        let hours = totalHours % 24
+        let remSecs = dt % 3600
+        if days <= 365 {
+            let subHour = remSecs > 0 ? (1.0 - Double(remSecs) * ln2PerSecond) : 1.0
+            return score * dayDecay[Int(days)] * hourDecay[Int(hours)] * subHour
+        }
+        return score * exp2(-Double(dt) / halfLifeSeconds)
     }
 
-    private func reload(force: Bool = false) {
+    static func sanitizeDeviceId(_ raw: String) -> String {
+        let filtered = raw.unicodeScalars.filter { scalar in
+            (scalar.value >= 97 && scalar.value <= 122) ||
+            (scalar.value >= 65 && scalar.value <= 90) ||
+            (scalar.value >= 48 && scalar.value <= 57) ||
+            scalar == "-" || scalar == "_"
+        }
+        let out = String(String.UnicodeScalarView(filtered).prefix(64))
+        return out.isEmpty ? "local" : out
+    }
+
+    static func formatScore(_ score: Double) -> String {
+        var out = String(format: "%.6f", locale: Locale(identifier: "en_US_POSIX"), score)
+        if out.contains(".") {
+            while out.last == "0" { out.removeLast() }
+            if out.last == "." { out.removeLast() }
+        }
+        return out.isEmpty ? "0" : out
+    }
+}
+
+// A separate lock file survives atomic replacement of the local device shard.
+// Re-read the local shard under that lock before incrementing so separate
+// processes on the same device never overwrite each other, while distinct
+// devices write independent shards and merge linearly at read time.
+private final class NativeUserFrequency {
+    private struct Entry {
+        var score: Double
+        var lastUsedTs: Int64
+    }
+
+    private struct ShardCache {
+        var entries: [String: Entry]
+        var stamp: Date?
+        var byteCount: UInt64?
+    }
+
+    let localShardURL: URL
+    private let userData: URL
+    private let lockURL: URL
+    private let nowProvider: @Sendable () -> Int64
+    private let lock = NSLock()
+    private var shards = [String: ShardCache]()
+    private var globalView = [String: Entry]()
+
+    static func defaultDeviceId() -> String {
+        let key = "WindWhisperDeviceId"
+#if os(iOS)
+        let defaults = UserDefaults(suiteName: "group.com.shendongchun.windwhisper") ?? .standard
+        let prefix = "ios-"
+#else
+        let defaults = UserDefaults.standard
+        let prefix = "macos-"
+#endif
+        if let existing = defaults.string(forKey: key), !existing.isEmpty {
+            return UserFrequencyDecay.sanitizeDeviceId(existing)
+        }
+        let hex = UUID().uuidString.replacingOccurrences(of: "-", with: "").prefix(8).lowercased()
+        let generated = prefix + hex
+        defaults.set(generated, forKey: key)
+        return generated
+    }
+
+    init(
+        userData: URL,
+        deviceId: String? = nil,
+        nowProvider: @escaping @Sendable () -> Int64 = { Int64(Date().timeIntervalSince1970) }
+    ) {
+        self.userData = userData
+        let sanitizedId = UserFrequencyDecay.sanitizeDeviceId(deviceId ?? Self.defaultDeviceId())
+        self.localShardURL = userData.appendingPathComponent("user_frequency.\(sanitizedId).tsv")
+        self.lockURL = userData.appendingPathComponent("user_frequency.\(sanitizedId).lock")
+        self.nowProvider = nowProvider
+        reload(forceAll: true)
+    }
+
+    private static func isShardFilename(_ name: String) -> Bool {
+        if name == "user_frequency.tsv" { return true }
+        return name.hasPrefix("user_frequency.") && name.hasSuffix(".tsv") &&
+               name.count > "user_frequency..tsv".count
+    }
+
+    private static func parseShard(at url: URL) -> (entries: [String: Entry], stamp: Date?, size: UInt64?)? {
         let attributes = try? FileManager.default.attributesOfItem(atPath: url.path)
         let date = attributes?[.modificationDate] as? Date
         let size = attributes?[.size] as? UInt64
-        guard force || date != stamp || size != byteCount else { return }
-        guard let contents = try? String(contentsOf: url, encoding: .utf8) else { return }
-        var loaded = [String: Int]()
-        for line in contents.split(separator: "\n") {
+        let fallbackTs = max(Int64(0), Int64((date ?? Date()).timeIntervalSince1970))
+        guard let contents = try? String(contentsOf: url, encoding: .utf8) else { return nil }
+        var loaded = [String: Entry]()
+        for rawLine in contents.split(whereSeparator: \.isNewline) {
+            let line = rawLine.hasSuffix("\r") ? rawLine.dropLast() : rawLine
+            if line.isEmpty { continue }
             let fields = line.split(separator: "\t", omittingEmptySubsequences: false)
-            guard fields.count == 4, FengYuSchema(rawValue: String(fields[0])) != nil,
-                  !fields[1].isEmpty, !fields[2].isEmpty,
-                  let count = Int(fields[3]), (1...1_000_000_000).contains(count) else { continue }
-            loaded[fields.prefix(3).joined(separator: "\t")] = count
+            guard (fields.count == 4 || fields.count == 5),
+                  FengYuSchema(rawValue: String(fields[0])) != nil,
+                  !fields[1].isEmpty, !fields[2].isEmpty else { continue }
+            let key = fields.prefix(3).joined(separator: "\t")
+            if fields.count == 4 {
+                guard let count = Int(fields[3]), (1...1_000_000_000).contains(count) else { continue }
+                loaded[key] = Entry(score: Double(count), lastUsedTs: fallbackTs)
+            } else {
+                guard let score = Double(fields[3]),
+                      score.isFinite, score > 0, score <= UserFrequencyDecay.maxScore,
+                      let ts = Int64(fields[4]), ts >= 0 else { continue }
+                loaded[key] = Entry(score: score, lastUsedTs: ts)
+            }
         }
-        counts = loaded
-        stamp = date
-        byteCount = size
+        return (loaded, date, size)
     }
 
-    func frequencies(schema: FengYuSchema, code: String) -> [String: Int] {
+    func reload(forceAll: Bool = false) {
         lock.lock()
         defer { lock.unlock() }
-        reload()
+        reloadLocked(forceAll: forceAll)
+    }
+
+    private func reloadLocked(forceAll: Bool = false, skipLocal: Bool = false) {
+        guard let items = try? FileManager.default.contentsOfDirectory(
+            at: userData,
+            includingPropertiesForKeys: [.isRegularFileKey, .contentModificationDateKey, .fileSizeKey],
+            options: [.skipsHiddenFiles]
+        ) else { return }
+
+        var presentKeys = Set<String>()
+        var files = [URL]()
+        for item in items {
+            let values = try? item.resourceValues(forKeys: [.isRegularFileKey])
+            guard values?.isRegularFile == true else { continue }
+            let name = item.lastPathComponent
+            guard Self.isShardFilename(name) else { continue }
+            presentKeys.insert(item.path)
+            files.append(item)
+        }
+
+        var changed = false
+        for cachedKey in Array(shards.keys) where !presentKeys.contains(cachedKey) {
+            shards.removeValue(forKey: cachedKey)
+            changed = true
+        }
+
+        for url in files {
+            let key = url.path
+            if skipLocal && key == localShardURL.path { continue }
+            let attrs = try? FileManager.default.attributesOfItem(atPath: key)
+            let date = attrs?[.modificationDate] as? Date
+            let size = attrs?[.size] as? UInt64
+            if !forceAll, let cached = shards[key], cached.stamp == date, cached.byteCount == size {
+                continue
+            }
+            if let parsed = Self.parseShard(at: url) {
+                shards[key] = ShardCache(entries: parsed.entries, stamp: parsed.stamp, byteCount: parsed.size)
+                changed = true
+            }
+        }
+
+        if changed {
+            rebuildGlobalViewLocked(nowTs: nowProvider())
+        }
+    }
+
+    private func rebuildGlobalViewLocked(nowTs: Int64) {
+        globalView.removeAll(keepingCapacity: true)
+        for shard in shards.values {
+            for (key, entry) in shard.entries {
+                let decayed = UserFrequencyDecay.decayScore(entry.score, lastUsedTs: entry.lastUsedTs, nowTs: nowTs)
+                guard decayed >= UserFrequencyDecay.pruneThreshold else { continue }
+                let current = globalView[key].map {
+                    UserFrequencyDecay.decayScore($0.score, lastUsedTs: $0.lastUsedTs, nowTs: nowTs)
+                } ?? 0
+                globalView[key] = Entry(
+                    score: min(UserFrequencyDecay.maxScore, current + decayed),
+                    lastUsedTs: nowTs
+                )
+            }
+        }
+    }
+
+    func frequencies(schema: FengYuSchema, code: String) -> [String: Double] {
+        lock.lock()
+        defer { lock.unlock() }
+        reloadLocked()
+        let nowTs = nowProvider()
         let prefix = schema.rawValue + "\t" + code + "\t"
-        var result = [String: Int]()
-        for (key, count) in counts where key.hasPrefix(prefix) {
-            result[String(key.dropFirst(prefix.count))] = count
+        var result = [String: Double]()
+        for (key, entry) in globalView where key.hasPrefix(prefix) {
+            let decayed = UserFrequencyDecay.decayScore(entry.score, lastUsedTs: entry.lastUsedTs, nowTs: nowTs)
+            if decayed >= UserFrequencyDecay.pruneThreshold {
+                result[String(key.dropFirst(prefix.count))] = decayed
+            }
         }
         return result
     }
@@ -986,15 +1308,41 @@ private final class NativeUserFrequency {
         defer { close(descriptor) }
         guard flock(descriptor, LOCK_EX) == 0 else { return }
         defer { flock(descriptor, LOCK_UN) }
-        reload(force: true)
+
+        let nowTs = nowProvider()
+        var localEntries = Self.parseShard(at: localShardURL)?.entries ?? [:]
         let key = schema.rawValue + "\t" + code + "\t" + text
-        counts[key] = min(counts[key, default: 0] + 1, 1_000_000_000)
-        let contents = counts.keys.sorted().map { "\($0)\t\(counts[$0]!)\n" }.joined()
+        let prior = localEntries[key].map {
+            UserFrequencyDecay.decayScore($0.score, lastUsedTs: $0.lastUsedTs, nowTs: nowTs)
+        } ?? 0
+        localEntries[key] = Entry(
+            score: min(UserFrequencyDecay.maxScore, prior + 1.0),
+            lastUsedTs: nowTs
+        )
+
+        var pruned = [String: Entry]()
+        pruned.reserveCapacity(localEntries.count)
+        for (entryKey, entry) in localEntries {
+            let decayed = UserFrequencyDecay.decayScore(entry.score, lastUsedTs: entry.lastUsedTs, nowTs: nowTs)
+            if decayed >= UserFrequencyDecay.pruneThreshold {
+                pruned[entryKey] = Entry(score: min(UserFrequencyDecay.maxScore, decayed), lastUsedTs: nowTs)
+            }
+        }
+
+        let contents = pruned.keys.sorted().map { entryKey in
+            let entry = pruned[entryKey]!
+            return "\(entryKey)\t\(UserFrequencyDecay.formatScore(entry.score))\t\(entry.lastUsedTs)\n"
+        }.joined()
         do {
-            try contents.write(to: url, atomically: true, encoding: .utf8)
-            let attributes = try FileManager.default.attributesOfItem(atPath: url.path)
-            stamp = attributes[.modificationDate] as? Date
-            byteCount = attributes[.size] as? UInt64
+            try contents.write(to: localShardURL, atomically: true, encoding: .utf8)
+            let attrs = try FileManager.default.attributesOfItem(atPath: localShardURL.path)
+            shards[localShardURL.path] = ShardCache(
+                entries: pruned,
+                stamp: attrs[.modificationDate] as? Date,
+                byteCount: attrs[.size] as? UInt64
+            )
+            reloadLocked(forceAll: false, skipLocal: true)
+            rebuildGlobalViewLocked(nowTs: nowTs)
         } catch {
             NSLog("WindWhisper: could not save user frequencies")
         }
@@ -1014,7 +1362,9 @@ final class InputService: @unchecked Sendable {
         paths: InputServicePaths,
         enabledSchemas: Set<FengYuSchema> = Set(FengYuSchema.allCases),
         candidateLimit: Int? = 100,
-        minLogLevel: Int32 = 2
+        minLogLevel: Int32 = 2,
+        deviceId: String? = nil,
+        nowProvider: (@Sendable () -> Int64)? = nil
     ) throws {
         self.paths = paths
         self.candidateLimit = candidateLimit.map { max(1, $0) }
@@ -1024,9 +1374,13 @@ final class InputService: @unchecked Sendable {
         if let customWords = paths.customWords,
            customWords.deletingLastPathComponent() == paths.userData,
            !fileManager.fileExists(atPath: customWords.path) {
-            try "# 词条<Tab>编码<Tab>可选权重\n".write(to: customWords, atomically: true, encoding: .utf8)
+            try "# 词条<Tab>编码<Tab>权重<Tab>更新时间<Tab>已删除\n".write(to: customWords, atomically: true, encoding: .utf8)
         }
-        userFrequency = NativeUserFrequency(userData: paths.userData)
+        if let nowProvider {
+            userFrequency = NativeUserFrequency(userData: paths.userData, deviceId: deviceId, nowProvider: nowProvider)
+        } else {
+            userFrequency = NativeUserFrequency(userData: paths.userData, deviceId: deviceId)
+        }
         dictionary = try NativeDictionary(
             sharedData: paths.sharedData,
             customWords: paths.customWords,
@@ -1034,6 +1388,18 @@ final class InputService: @unchecked Sendable {
             buildsRankedIndexes: candidateLimit == nil
         )
         _ = minLogLevel
+    }
+
+    static func currentDeviceId() -> String {
+        NativeUserFrequency.defaultDeviceId()
+    }
+
+    var userFrequencyLocalShardURL: URL {
+        userFrequency.localShardURL
+    }
+
+    func reloadUserFrequency() {
+        userFrequency.reload(forceAll: true)
     }
 
 #if os(iOS)
