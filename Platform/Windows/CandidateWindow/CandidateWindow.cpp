@@ -481,8 +481,10 @@ void CandidateWindow::Paint(HDC dc) {
         fengyu::ResolveCandidateMetrics(appearance_);
     RECT client{};
     GetClientRect(hwnd_, &client);
-    const int client_w = (std::max)<LONG>(1, client.right - client.left);
-    const int client_h = (std::max)<LONG>(1, client.bottom - client.top);
+    const int client_w =
+        static_cast<int>((std::max)(LONG{1}, client.right - client.left));
+    const int client_h =
+        static_cast<int>((std::max)(LONG{1}, client.bottom - client.top));
 
     HDC buffer = CreateCompatibleDC(dc);
     if (!buffer) return;
