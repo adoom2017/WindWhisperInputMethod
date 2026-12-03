@@ -3,13 +3,20 @@
 #include <msctf.h>
 #include <ctfutb.h>
 #include <windows.h>
-#include <memory>
 
+#include <filesystem>
+#include <memory>
+#include <optional>
+#include <string>
+
+#include "../CandidateWindow/CandidateLayout.h"
+#include "../Settings/AppModeRules.h"
 #include "FengYuGuids.h"
 #include "WindowsKeyMapper.h"
 
 class FengYuTextServiceState;
 class FengYuLanguageBarButton;
+struct FengYuContextSession;
 
 class FengYuTextService final : public ITfTextInputProcessorEx,
                                 public ITfKeyEventSink,
@@ -46,10 +53,23 @@ private:
     HRESULT SetFullWidthFromLanguageBar(bool);
     HRESULT SetAsciiPunctuationFromLanguageBar(bool);
     HRESULT TogglePunctuationFromLanguageBar(UINT command);
+    HRESULT ToggleAutoPairFromLanguageBar();
     void NoteHostKey(ITfContext*, WPARAM);
     HRESULT SetTraditionalFromLanguageBar(bool);
     HRESULT SetCandidateThemeFromLanguageBar(bool light);
+    HRESULT SetCandidateLayoutFromLanguageBar(fengyu::CandidateLayoutDirection layout);
+    HRESULT SetCandidateDensityFromLanguageBar(fengyu::CandidateDensity density);
+    HRESULT ToggleRememberAppModeFromLanguageBar();
+    HRESULT SetCurrentAppRuleFromLanguageBar(std::optional<fengyu::AppInputMode> mode);
+    HRESULT OpenAppearanceSettingsFromLanguageBar();
     HRESULT ManageCustomPhrasesFromLanguageBar();
+    void SelectCandidateFromWindow(size_t index);
+    void PageCandidatesFromWindow(int delta);
+    bool ApplySnapshotToContext(ITfContext *context,
+                                const std::shared_ptr<FengYuContextSession> &session);
+    void ReloadAllSettings(bool apply_app_mode);
+    void ReloadAppRulesIfChanged(bool force = false);
+    void ApplyResolvedAppMode(bool allow_when_focused);
     void ReloadCustomPhrases();
     void RemoveContext(ITfContext*);
     void RemoveDocumentManager(ITfDocumentMgr*);
@@ -70,8 +90,16 @@ private:
     bool ascii_mode_ = false;
     bool full_width_ = false;
     FyPunctuationOptions punctuation_;
+    bool auto_pair_punct_ = false;
     bool traditional_ = false;
     bool light_candidate_theme_ = false;
+    bool remember_app_mode_ = true;
+    bool had_focus_ = false;
+    bool app_mode_applied_ = false;
+    std::string current_process_;
+    fengyu::AppModeRuleDocument app_rules_;
+    std::optional<std::filesystem::file_time_type> app_rules_timestamp_;
+    fengyu::CandidateAppearance appearance_;
     FyShiftTapState shift_tap_;
     std::unique_ptr<FengYuTextServiceState> state_;
 };

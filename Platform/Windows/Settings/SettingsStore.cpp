@@ -1,5 +1,362 @@
 #include "SettingsStore.h"
+
 #ifdef _WIN32
 #include <windows.h>
-namespace fengyu { std::wstring DataDirectory(){wchar_t p[MAX_PATH]{};DWORD n=GetEnvironmentVariableW(L"LOCALAPPDATA",p,MAX_PATH);return std::wstring(p,n)+L"\\WindWhisper\\InputMethod";} bool SetTraditional(bool v){HKEY k{};if(RegCreateKeyExW(HKEY_CURRENT_USER,L"Software\\WindWhisper\\InputMethod",0,nullptr,0,KEY_WRITE,nullptr,&k,nullptr)!=ERROR_SUCCESS)return false;DWORD x=v;auto e=RegSetValueExW(k,L"Traditional",0,REG_DWORD,(BYTE*)&x,sizeof x);RegCloseKey(k);return e==ERROR_SUCCESS;} bool Traditional(){HKEY k{};DWORD x=0,n=sizeof x; if(RegOpenKeyExW(HKEY_CURRENT_USER,L"Software\\WindWhisper\\InputMethod",0,KEY_READ,&k)!=ERROR_SUCCESS)return false;RegQueryValueExW(k,L"Traditional",nullptr,nullptr,(BYTE*)&x,&n);RegCloseKey(k);return x!=0;} }
+
+#include <iterator>
+#include <vector>
+
+namespace fengyu {
+namespace {
+
+constexpr wchar_t kSettingsKeyPath[] = L"Software\\WindWhisper\\InputMethod";
+constexpr wchar_t kAppMemoryKeyPath[] =
+    L"Software\\WindWhisper\\InputMethod\\AppModeMemory";
+
+constexpr wchar_t kTraditionalValue[] = L"Traditional";
+constexpr wchar_t kRememberAppModeValue[] = L"RememberAppMode";
+constexpr wchar_t kAutoPairPunctuationValue[] = L"AutoPairPunctuation";
+constexpr wchar_t kChineseFontValue[] = L"CandidateChineseFont";
+constexpr wchar_t kEnglishFontValue[] = L"CandidateEnglishFont";
+constexpr wchar_t kCandidateLayoutValue[] = L"CandidateLayout";
+constexpr wchar_t kCandidateDensityValue[] = L"CandidateDensity";
+constexpr wchar_t kCandidateCornerRadiusValue[] = L"CandidateCornerRadius";
+constexpr wchar_t kCandidatePanelPaddingValue[] = L"CandidatePanelPadding";
+
+bool ReadDword(const wchar_t *subkey, const wchar_t *name, DWORD *out) {
+    if (!out) return false;
+    HKEY key = nullptr;
+    if (RegOpenKeyExW(HKEY_CURRENT_USER, subkey, 0, KEY_READ, &key) !=
+        ERROR_SUCCESS) {
+        return false;
+    }
+    DWORD value = 0;
+    DWORD type = 0;
+    DWORD bytes = sizeof(value);
+    const LONG result = RegQueryValueExW(
+        key, name, nullptr, &type, reinterpret_cast<BYTE *>(&value), &bytes);
+    RegCloseKey(key);
+    if (result != ERROR_SUCCESS || type != REG_DWORD || bytes != sizeof(value)) {
+        return false;
+    }
+    *out = value;
+    return true;
+}
+
+bool WriteDword(const wchar_t *subkey, const wchar_t *name, DWORD value) {
+    HKEY key = nullptr;
+    if (RegCreateKeyExW(HKEY_CURRENT_USER, subkey, 0, nullptr, 0, KEY_WRITE,
+                        nullptr, &key, nullptr) != ERROR_SUCCESS) {
+        return false;
+    }
+    const LONG result = RegSetValueExW(
+        key, name, 0, REG_DWORD, reinterpret_cast<const BYTE *>(&value),
+        sizeof(value));
+    RegCloseKey(key);
+    return result == ERROR_SUCCESS;
+}
+
+std::optional<std::wstring> ReadString(const wchar_t *subkey,
+                                       const wchar_t *name) {
+    HKEY key = nullptr;
+    if (RegOpenKeyExW(HKEY_CURRENT_USER, subkey, 0, KEY_READ, &key) !=
+        ERROR_SUCCESS) {
+        return std::nullopt;
+    }
+    DWORD type = 0;
+    DWORD bytes = 0;
+    LONG result = RegQueryValueExW(key, name, nullptr, &type, nullptr, &bytes);
+    if (result != ERROR_SUCCESS || type != REG_SZ || bytes == 0 ||
+        bytes > 65536) {
+        RegCloseKey(key);
+        return std::nullopt;
+    }
+    std::vector<wchar_t> buffer(bytes / sizeof(wchar_t) + 1, L'\0');
+    result = RegQueryValueExW(key, name, nullptr, &type,
+                              reinterpret_cast<BYTE *>(buffer.data()), &bytes);
+    RegCloseKey(key);
+    if (result != ERROR_SUCCESS || type != REG_SZ) {
+        return std::nullopt;
+    }
+    std::wstring value(buffer.data());
+    if (value.empty()) return std::nullopt;
+    return value;
+}
+
+bool WriteString(const wchar_t *subkey, const wchar_t *name,
+                 const std::wstring &value) {
+    HKEY key = nullptr;
+    if (RegCreateKeyExW(HKEY_CURRENT_USER, subkey, 0, nullptr, 0, KEY_WRITE,
+                        nullptr, &key, nullptr) != ERROR_SUCCESS) {
+        return false;
+    }
+    const DWORD bytes =
+        static_cast<DWORD>((value.size() + 1) * sizeof(wchar_t));
+    const LONG result = RegSetValueExW(
+        key, name, 0, REG_SZ, reinterpret_cast<const BYTE *>(value.c_str()),
+        bytes);
+    RegCloseKey(key);
+    return result == ERROR_SUCCESS;
+}
+
+std::wstring TrimWide(std::wstring value) {
+    while (!value.empty() &&
+           (value.front() == L' ' || value.front() == L'\t' ||
+            value.front() == L'\r' || value.front() == L'\n')) {
+        value.erase(value.begin());
+    }
+    while (!value.empty() &&
+           (value.back() == L' ' || value.back() == L'\t' ||
+            value.back() == L'\r' || value.back() == L'\n')) {
+        value.pop_back();
+    }
+    return value;
+}
+
+}  // namespace
+
+std::wstring DataDirectory() {
+    wchar_t local_app_data[32768]{};
+    const DWORD length = GetEnvironmentVariableW(
+        L"LOCALAPPDATA", local_app_data,
+        static_cast<DWORD>(std::size(local_app_data)));
+    if (length == 0 || length >= std::size(local_app_data)) return {};
+    return std::wstring(local_app_data, length) + L"\\WindWhisper\\InputMethod";
+}
+
+std::filesystem::path AppRulesFilePath() {
+    const std::wstring dir = DataDirectory();
+    if (dir.empty()) return {};
+    return std::filesystem::path(dir) / L"app_rules.tsv";
+}
+
+std::wstring Utf8ToWideString(std::string_view utf8) {
+    if (utf8.empty()) return {};
+    const int needed = MultiByteToWideChar(
+        CP_UTF8, MB_ERR_INVALID_CHARS, utf8.data(),
+        static_cast<int>(utf8.size()), nullptr, 0);
+    if (needed <= 0) return {};
+    std::wstring result(static_cast<size_t>(needed), L'\0');
+    if (MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, utf8.data(),
+                            static_cast<int>(utf8.size()), result.data(),
+                            needed) != needed) {
+        return {};
+    }
+    return result;
+}
+
+std::string WideToUtf8String(std::wstring_view wide) {
+    if (wide.empty()) return {};
+    const int needed = WideCharToMultiByte(
+        CP_UTF8, WC_ERR_INVALID_CHARS, wide.data(),
+        static_cast<int>(wide.size()), nullptr, 0, nullptr, nullptr);
+    if (needed <= 0) return {};
+    std::string result(static_cast<size_t>(needed), '\0');
+    if (WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, wide.data(),
+                            static_cast<int>(wide.size()), result.data(),
+                            needed, nullptr, nullptr) != needed) {
+        return {};
+    }
+    return result;
+}
+
+std::string CurrentProcessExecutableName() {
+    wchar_t buffer[32768]{};
+    DWORD length = GetModuleFileNameW(
+        nullptr, buffer, static_cast<DWORD>(std::size(buffer)));
+    if (length == 0 || length >= std::size(buffer)) {
+        length = static_cast<DWORD>(std::size(buffer));
+        if (!QueryFullProcessImageNameW(GetCurrentProcess(), 0, buffer,
+                                        &length) ||
+            length == 0) {
+            return {};
+        }
+    }
+    const std::string utf8 = WideToUtf8String(std::wstring_view(buffer, length));
+    return NormalizeProcessName(utf8);
+}
+
+bool Traditional() {
+    DWORD value = 0;
+    return ReadDword(kSettingsKeyPath, kTraditionalValue, &value) && value != 0;
+}
+
+bool SetTraditional(bool value) {
+    return WriteDword(kSettingsKeyPath, kTraditionalValue, value ? 1u : 0u);
+}
+
+bool RememberAppMode() {
+    DWORD value = 1;
+    if (!ReadDword(kSettingsKeyPath, kRememberAppModeValue, &value)) {
+        return true;
+    }
+    return value != 0;
+}
+
+bool SetRememberAppMode(bool value) {
+    return WriteDword(kSettingsKeyPath, kRememberAppModeValue, value ? 1u : 0u);
+}
+
+bool AutoPairPunctuation() {
+    DWORD value = 0;
+    return ReadDword(kSettingsKeyPath, kAutoPairPunctuationValue, &value) &&
+           value != 0;
+}
+
+bool SetAutoPairPunctuation(bool value) {
+    return WriteDword(kSettingsKeyPath, kAutoPairPunctuationValue,
+                      value ? 1u : 0u);
+}
+
+std::optional<AppInputMode> ReadRememberedAppMode(
+    std::string_view process_name) {
+    const std::string normalized = NormalizeProcessName(process_name);
+    if (normalized.empty()) return std::nullopt;
+    const std::wstring wide_name = Utf8ToWideString(normalized);
+    if (wide_name.empty()) return std::nullopt;
+    DWORD value = 0;
+    if (!ReadDword(kAppMemoryKeyPath, wide_name.c_str(), &value)) {
+        return std::nullopt;
+    }
+    return value != 0 ? AppInputMode::Ascii : AppInputMode::Chinese;
+}
+
+bool WriteRememberedAppMode(std::string_view process_name, AppInputMode mode) {
+    const std::string normalized = NormalizeProcessName(process_name);
+    if (normalized.empty()) return false;
+    const std::wstring wide_name = Utf8ToWideString(normalized);
+    if (wide_name.empty()) return false;
+    return WriteDword(kAppMemoryKeyPath, wide_name.c_str(),
+                      mode == AppInputMode::Ascii ? 1u : 0u);
+}
+
+bool ClearRememberedAppMode(std::string_view process_name) {
+    const std::string normalized = NormalizeProcessName(process_name);
+    if (normalized.empty()) return false;
+    const std::wstring wide_name = Utf8ToWideString(normalized);
+    if (wide_name.empty()) return false;
+    HKEY key = nullptr;
+    if (RegOpenKeyExW(HKEY_CURRENT_USER, kAppMemoryKeyPath, 0, KEY_SET_VALUE,
+                      &key) != ERROR_SUCCESS) {
+        return true;
+    }
+    const LONG result = RegDeleteValueW(key, wide_name.c_str());
+    RegCloseKey(key);
+    return result == ERROR_SUCCESS || result == ERROR_FILE_NOT_FOUND;
+}
+
+bool ClearAllRememberedAppModes() {
+    const LONG result = RegDeleteTreeW(HKEY_CURRENT_USER, kAppMemoryKeyPath);
+    return result == ERROR_SUCCESS || result == ERROR_FILE_NOT_FOUND;
+}
+
+std::wstring ChineseFont() {
+    if (auto stored = ReadString(kSettingsKeyPath, kChineseFontValue)) {
+        std::wstring trimmed = TrimWide(*stored);
+        if (!trimmed.empty()) return trimmed;
+    }
+    return L"Microsoft YaHei UI";
+}
+
+bool SetChineseFont(const std::wstring &font_name) {
+    std::wstring trimmed = TrimWide(font_name);
+    if (trimmed.empty()) trimmed = L"Microsoft YaHei UI";
+    return WriteString(kSettingsKeyPath, kChineseFontValue, trimmed);
+}
+
+std::wstring EnglishFont() {
+    if (auto stored = ReadString(kSettingsKeyPath, kEnglishFontValue)) {
+        std::wstring trimmed = TrimWide(*stored);
+        if (!trimmed.empty()) return trimmed;
+    }
+    return L"Segoe UI";
+}
+
+bool SetEnglishFont(const std::wstring &font_name) {
+    std::wstring trimmed = TrimWide(font_name);
+    if (trimmed.empty()) trimmed = L"Segoe UI";
+    return WriteString(kSettingsKeyPath, kEnglishFontValue, trimmed);
+}
+
+CandidateLayoutDirection CandidateLayout() {
+    DWORD value = 0;
+    if (!ReadDword(kSettingsKeyPath, kCandidateLayoutValue, &value)) {
+        return CandidateLayoutDirection::Horizontal;
+    }
+    return value == 1 ? CandidateLayoutDirection::Vertical
+                      : CandidateLayoutDirection::Horizontal;
+}
+
+bool SetCandidateLayout(CandidateLayoutDirection layout) {
+    return WriteDword(kSettingsKeyPath, kCandidateLayoutValue,
+                      layout == CandidateLayoutDirection::Vertical ? 1u : 0u);
+}
+
+CandidateDensity CandidateDensitySetting() {
+    DWORD value = 1;
+    if (!ReadDword(kSettingsKeyPath, kCandidateDensityValue, &value)) {
+        return CandidateDensity::Standard;
+    }
+    if (value == 0) return CandidateDensity::Compact;
+    if (value == 2) return CandidateDensity::Relaxed;
+    return CandidateDensity::Standard;
+}
+
+bool SetCandidateDensity(CandidateDensity density) {
+    DWORD stored = 1;
+    if (density == CandidateDensity::Compact) stored = 0;
+    else if (density == CandidateDensity::Relaxed) stored = 2;
+    return WriteDword(kSettingsKeyPath, kCandidateDensityValue, stored);
+}
+
+int CandidateCornerRadius() {
+    DWORD value = static_cast<DWORD>(kDefaultCornerRadius);
+    if (!ReadDword(kSettingsKeyPath, kCandidateCornerRadiusValue, &value)) {
+        return kDefaultCornerRadius;
+    }
+    return ClampCornerRadius(static_cast<int>(value));
+}
+
+bool SetCandidateCornerRadius(int radius) {
+    return WriteDword(kSettingsKeyPath, kCandidateCornerRadiusValue,
+                      static_cast<DWORD>(ClampCornerRadius(radius)));
+}
+
+int CandidatePanelPadding() {
+    DWORD value = static_cast<DWORD>(kDefaultPanelPadding);
+    if (!ReadDword(kSettingsKeyPath, kCandidatePanelPaddingValue, &value)) {
+        return kDefaultPanelPadding;
+    }
+    return ClampPanelPadding(static_cast<int>(value));
+}
+
+bool SetCandidatePanelPadding(int padding) {
+    return WriteDword(kSettingsKeyPath, kCandidatePanelPaddingValue,
+                      static_cast<DWORD>(ClampPanelPadding(padding)));
+}
+
+CandidateAppearance ReadCandidateAppearance() {
+    CandidateAppearance appearance;
+    appearance.chinese_font = ChineseFont();
+    appearance.english_font = EnglishFont();
+    appearance.layout = CandidateLayout();
+    appearance.density = CandidateDensitySetting();
+    appearance.corner_radius = CandidateCornerRadius();
+    appearance.panel_padding = CandidatePanelPadding();
+    return NormalizeCandidateAppearance(std::move(appearance));
+}
+
+bool WriteCandidateAppearance(const CandidateAppearance &raw) {
+    const CandidateAppearance appearance = NormalizeCandidateAppearance(raw);
+    bool ok = true;
+    ok = SetChineseFont(appearance.chinese_font) && ok;
+    ok = SetEnglishFont(appearance.english_font) && ok;
+    ok = SetCandidateLayout(appearance.layout) && ok;
+    ok = SetCandidateDensity(appearance.density) && ok;
+    ok = SetCandidateCornerRadius(appearance.corner_radius) && ok;
+    ok = SetCandidatePanelPadding(appearance.panel_padding) && ok;
+    return ok;
+}
+
+}  // namespace fengyu
 #endif

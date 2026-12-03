@@ -1,7 +1,10 @@
 #include "FengYuTextService.h"
 #include "../CandidateWindow/CandidateWindow.h"
+#include "../Settings/AppearanceSettingsDialog.h"
+#include "../Settings/AppModeRules.h"
 #include "../Settings/CustomPhraseEditor.h"
 #include "../Settings/CustomPhraseStore.h"
+#include "../Settings/SettingsStore.h"
 #include "WindowsKeyMapper.h"
 #include "InputModeIcon.h"
 #include "fy_engine.h"
@@ -13,6 +16,7 @@
 #include <cstring>
 #include <fstream>
 #include <filesystem>
+#include <functional>
 #include <future>
 #include <memory>
 #include <optional>
@@ -356,23 +360,50 @@ public:
         candidate_window_.SetTheme(light ? CandidateWindowTheme::Light
                                          : CandidateWindowTheme::Dark);
     }
+    void SetCandidateAppearance(const fengyu::CandidateAppearance &appearance) {
+        candidate_window_.SetAppearance(appearance);
+    }
+    void SetCandidateCallbacks(std::function<void(size_t)> on_select,
+                               std::function<void(int)> on_page) {
+        candidate_window_.SetActionCallbacks(std::move(on_select),
+                                             std::move(on_page));
+    }
     void SetPreferences(bool full_width, const FyPunctuationOptions &punctuation,
-                        bool traditional) {
+                        bool traditional, bool auto_pair_punct) {
         full_width_ = full_width;
         punctuation_ = punctuation;
         traditional_ = traditional;
+        auto_pair_punct_ = auto_pair_punct;
         for (const auto &entry : sessions_) ApplyPreferences(entry.second->session);
     }
 
     void ApplyPreferences(fy_session *session) const {
+        if (!session) return;
         fy_session_set_option(session, "full_shape", 10, full_width_ ? 1 : 0);
         fy_session_set_option(session, "ascii_punct", 11,
                               punctuation_.chinese ? 0 : 1);
+        fy_session_set_option(session, "auto_pair_punct", 15,
+                              auto_pair_punct_ ? 1 : 0);
         for (const auto &toggle : kPunctuationToggles) {
             fy_session_set_option(session, toggle.option, strlen(toggle.option),
                                   punctuation_.*toggle.field ? 1 : 0);
         }
         fy_session_set_option(session, "traditional", 11, traditional_ ? 1 : 0);
+    }
+
+    void NoteHostChar(ITfContext *context, char character) {
+        if (!context) return;
+        if (const auto session = Find(context)) {
+            fy_session_note_host_text(session->session, &character,
+                                      character ? 1 : 0);
+            pending_host_chars_.erase(context);
+            return;
+        }
+        if (character != '\0') {
+            pending_host_chars_[context] = character;
+        } else {
+            pending_host_chars_.erase(context);
+        }
     }
 
     ~FengYuTextServiceState() {
@@ -400,11 +431,18 @@ public:
             return nullptr;
         }
         ApplyPreferences(created->session);
+        const auto pending = pending_host_chars_.find(context);
+        if (pending != pending_host_chars_.end()) {
+            const char ch = pending->second;
+            fy_session_note_host_text(created->session, &ch, ch ? 1 : 0);
+            pending_host_chars_.erase(pending);
+        }
         sessions_.emplace(context, created);
         return created;
     }
 
     std::shared_ptr<FengYuContextSession> Remove(ITfContext *context) {
+        pending_host_chars_.erase(context);
         const auto found = sessions_.find(context);
         if (found == sessions_.end()) {
             return nullptr;
@@ -415,6 +453,7 @@ public:
     }
 
     std::vector<std::shared_ptr<FengYuContextSession>> Drain() {
+        pending_host_chars_.clear();
         std::vector<std::shared_ptr<FengYuContextSession>> result;
         result.reserve(sessions_.size());
         for (auto &entry : sessions_) {
@@ -452,10 +491,12 @@ private:
     std::future<fy_engine *> engine_future_;
     std::optional<std::filesystem::file_time_type> custom_phrase_timestamp_;
     std::unordered_map<ITfContext *, std::shared_ptr<FengYuContextSession>> sessions_;
+    std::unordered_map<ITfContext *, char> pending_host_chars_;
     CandidateWindow candidate_window_;
     std::string schema_ = "flypyShape";
     bool full_width_ = false;
     FyPunctuationOptions punctuation_;
+    bool auto_pair_punct_ = false;
     bool traditional_ = false;
 };
 
@@ -691,15 +732,19 @@ public:
             return service_ ? service_->ToggleInputModeFromLanguageBar() : E_FAIL;
         }
         if (click != TF_LBI_CLK_RIGHT) return S_FALSE;
+        if (service_) service_->ReloadAppRulesIfChanged();
 
         HMENU menu = CreatePopupMenu();
         HMENU schemes = CreatePopupMenu();
         HMENU widths = CreatePopupMenu();
         HMENU punctuation = CreatePopupMenu();
         HMENU scripts = CreatePopupMenu();
-        HMENU themes = CreatePopupMenu();
-        if (!menu || !schemes || !widths || !punctuation || !scripts || !themes) {
-            if (themes) DestroyMenu(themes);
+        HMENU candidate_menu = CreatePopupMenu();
+        HMENU app_mode_menu = CreatePopupMenu();
+        if (!menu || !schemes || !widths || !punctuation || !scripts ||
+            !candidate_menu || !app_mode_menu) {
+            if (app_mode_menu) DestroyMenu(app_mode_menu);
+            if (candidate_menu) DestroyMenu(candidate_menu);
             if (scripts) DestroyMenu(scripts);
             if (punctuation) DestroyMenu(punctuation);
             if (widths) DestroyMenu(widths);
@@ -731,6 +776,7 @@ public:
                     L"字符宽度");
         const FyPunctuationOptions options =
             service_ ? service_->punctuation_ : FyPunctuationOptions{};
+        const bool auto_pair = service_ && service_->auto_pair_punct_;
         AppendMenuW(punctuation, MF_STRING | (options.chinese ? MF_CHECKED : 0),
                     150, L"中文标点");
         AppendMenuW(punctuation, MF_STRING | (!options.chinese ? MF_CHECKED : 0),
@@ -742,6 +788,11 @@ public:
                             (options.chinese ? 0 : MF_GRAYED),
                         toggle.command, toggle.label);
         }
+        AppendMenuW(punctuation, MF_SEPARATOR, 0, nullptr);
+        AppendMenuW(punctuation,
+                    MF_STRING | (auto_pair ? MF_CHECKED : 0) |
+                        (options.chinese ? 0 : MF_GRAYED),
+                    158, L"成对符号自动补全");
         AppendMenuW(menu, MF_POPUP, reinterpret_cast<UINT_PTR>(punctuation),
                     L"标点");
         const bool traditional = service_ && service_->traditional_;
@@ -751,14 +802,92 @@ public:
                     121, L"繁体中文");
         AppendMenuW(menu, MF_POPUP, reinterpret_cast<UINT_PTR>(scripts),
                     L"繁简切换");
+
         const bool light_theme = service_ && service_->light_candidate_theme_;
-        AppendMenuW(themes, MF_STRING | (!light_theme ? MF_CHECKED : 0),
+        const fengyu::CandidateAppearance appearance =
+            service_ ? service_->appearance_ : fengyu::CandidateAppearance{};
+        AppendMenuW(candidate_menu, MF_STRING | (!light_theme ? MF_CHECKED : 0),
                     130, L"深色");
-        AppendMenuW(themes, MF_STRING | (light_theme ? MF_CHECKED : 0),
+        AppendMenuW(candidate_menu, MF_STRING | (light_theme ? MF_CHECKED : 0),
                     131, L"浅色");
-        AppendMenuW(menu, MF_POPUP, reinterpret_cast<UINT_PTR>(themes),
-                    L"候选框配色");
+        AppendMenuW(candidate_menu, MF_SEPARATOR, 0, nullptr);
+        AppendMenuW(candidate_menu,
+                    MF_STRING |
+                        (appearance.layout == fengyu::CandidateLayoutDirection::Horizontal
+                             ? MF_CHECKED
+                             : 0),
+                    132, L"横排候选");
+        AppendMenuW(candidate_menu,
+                    MF_STRING |
+                        (appearance.layout == fengyu::CandidateLayoutDirection::Vertical
+                             ? MF_CHECKED
+                             : 0),
+                    133, L"竖排候选");
+        AppendMenuW(candidate_menu, MF_SEPARATOR, 0, nullptr);
+        AppendMenuW(candidate_menu,
+                    MF_STRING |
+                        (appearance.density == fengyu::CandidateDensity::Compact
+                             ? MF_CHECKED
+                             : 0),
+                    134, L"紧凑布局");
+        AppendMenuW(candidate_menu,
+                    MF_STRING |
+                        (appearance.density == fengyu::CandidateDensity::Standard
+                             ? MF_CHECKED
+                             : 0),
+                    135, L"标准布局");
+        AppendMenuW(candidate_menu,
+                    MF_STRING |
+                        (appearance.density == fengyu::CandidateDensity::Relaxed
+                             ? MF_CHECKED
+                             : 0),
+                    136, L"宽松布局");
+        AppendMenuW(candidate_menu, MF_SEPARATOR, 0, nullptr);
+        AppendMenuW(candidate_menu, MF_STRING, 141, L"外观与字体设置...");
+        AppendMenuW(menu, MF_POPUP, reinterpret_cast<UINT_PTR>(candidate_menu),
+                    L"候选框");
+
+        const bool remember_app = service_ && service_->remember_app_mode_;
+        const std::string proc = service_ ? service_->current_process_ : std::string{};
+        const std::optional<fengyu::AppInputMode> user_rule =
+            service_ ? fengyu::FindUserAppModeRule(service_->app_rules_, proc)
+                     : std::nullopt;
+        if (!proc.empty()) {
+            const std::wstring header =
+                L"当前应用：" + fengyu::Utf8ToWideString(proc);
+            AppendMenuW(app_mode_menu, MF_STRING | MF_DISABLED, 0,
+                        header.c_str());
+            AppendMenuW(app_mode_menu, MF_SEPARATOR, 0, nullptr);
+        }
+        AppendMenuW(app_mode_menu, MF_STRING | (remember_app ? MF_CHECKED : 0),
+                    160, L"按应用记忆上次中英状态");
+        AppendMenuW(app_mode_menu, MF_SEPARATOR, 0, nullptr);
+        const UINT proc_disabled = proc.empty() ? MF_GRAYED : 0;
+        AppendMenuW(
+            app_mode_menu,
+            MF_STRING | proc_disabled |
+                (user_rule && *user_rule == fengyu::AppInputMode::Ascii
+                     ? MF_CHECKED
+                     : 0),
+            161, L"当前应用默认英文");
+        AppendMenuW(
+            app_mode_menu,
+            MF_STRING | proc_disabled |
+                (user_rule && *user_rule == fengyu::AppInputMode::Chinese
+                     ? MF_CHECKED
+                     : 0),
+            162, L"当前应用默认中文");
+        AppendMenuW(
+            app_mode_menu,
+            MF_STRING | (user_rule.has_value() ? 0 : MF_GRAYED),
+            163, L"清除当前应用规则");
+        AppendMenuW(app_mode_menu, MF_SEPARATOR, 0, nullptr);
+        AppendMenuW(app_mode_menu, MF_STRING, 164, L"管理应用规则...");
+        AppendMenuW(menu, MF_POPUP, reinterpret_cast<UINT_PTR>(app_mode_menu),
+                    L"应用模式");
+
         AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
+        AppendMenuW(menu, MF_STRING, 141, L"外观与应用设置...");
         AppendMenuW(menu, MF_STRING, 140, L"管理自定义词组...");
         if (point.x == 0 && point.y == 0) GetCursorPos(&point);
         const UINT command = TrackPopupMenu(
@@ -779,6 +908,8 @@ public:
             result = service_
                          ? service_->TogglePunctuationFromLanguageBar(command)
                          : E_FAIL;
+        } else if (command == 158) {
+            result = service_ ? service_->ToggleAutoPairFromLanguageBar() : E_FAIL;
         } else if (command == 120 || command == 121) {
             result = service_
                          ? service_->SetTraditionalFromLanguageBar(command == 121)
@@ -786,6 +917,44 @@ public:
         } else if (command == 130 || command == 131) {
             result = service_
                          ? service_->SetCandidateThemeFromLanguageBar(command == 131)
+                         : E_FAIL;
+        } else if (command == 132 || command == 133) {
+            result = service_
+                         ? service_->SetCandidateLayoutFromLanguageBar(
+                               command == 133
+                                   ? fengyu::CandidateLayoutDirection::Vertical
+                                   : fengyu::CandidateLayoutDirection::Horizontal)
+                         : E_FAIL;
+        } else if (command >= 134 && command <= 136) {
+            const auto density =
+                command == 134
+                    ? fengyu::CandidateDensity::Compact
+                    : (command == 136 ? fengyu::CandidateDensity::Relaxed
+                                      : fengyu::CandidateDensity::Standard);
+            result = service_
+                         ? service_->SetCandidateDensityFromLanguageBar(density)
+                         : E_FAIL;
+        } else if (command == 160) {
+            result = service_
+                         ? service_->ToggleRememberAppModeFromLanguageBar()
+                         : E_FAIL;
+        } else if (command == 161) {
+            result = service_
+                         ? service_->SetCurrentAppRuleFromLanguageBar(
+                               fengyu::AppInputMode::Ascii)
+                         : E_FAIL;
+        } else if (command == 162) {
+            result = service_
+                         ? service_->SetCurrentAppRuleFromLanguageBar(
+                               fengyu::AppInputMode::Chinese)
+                         : E_FAIL;
+        } else if (command == 163) {
+            result = service_
+                         ? service_->SetCurrentAppRuleFromLanguageBar(std::nullopt)
+                         : E_FAIL;
+        } else if (command == 141 || command == 164) {
+            result = service_
+                         ? service_->OpenAppearanceSettingsFromLanguageBar()
                          : E_FAIL;
         } else if (command == 140) {
             result = service_
@@ -824,12 +993,54 @@ public:
             return service_ ? service_->TogglePunctuationFromLanguageBar(id)
                             : E_FAIL;
         }
+        if (id == 158) {
+            return service_ ? service_->ToggleAutoPairFromLanguageBar() : E_FAIL;
+        }
         if (id == 120 || id == 121) {
             return service_ ? service_->SetTraditionalFromLanguageBar(id == 121)
                             : E_FAIL;
         }
         if (id == 130 || id == 131) {
             return service_ ? service_->SetCandidateThemeFromLanguageBar(id == 131)
+                            : E_FAIL;
+        }
+        if (id == 132 || id == 133) {
+            return service_
+                       ? service_->SetCandidateLayoutFromLanguageBar(
+                             id == 133
+                                 ? fengyu::CandidateLayoutDirection::Vertical
+                                 : fengyu::CandidateLayoutDirection::Horizontal)
+                       : E_FAIL;
+        }
+        if (id >= 134 && id <= 136) {
+            const auto density =
+                id == 134 ? fengyu::CandidateDensity::Compact
+                          : (id == 136 ? fengyu::CandidateDensity::Relaxed
+                                       : fengyu::CandidateDensity::Standard);
+            return service_ ? service_->SetCandidateDensityFromLanguageBar(density)
+                            : E_FAIL;
+        }
+        if (id == 160) {
+            return service_ ? service_->ToggleRememberAppModeFromLanguageBar()
+                            : E_FAIL;
+        }
+        if (id == 161) {
+            return service_ ? service_->SetCurrentAppRuleFromLanguageBar(
+                                  fengyu::AppInputMode::Ascii)
+                            : E_FAIL;
+        }
+        if (id == 162) {
+            return service_ ? service_->SetCurrentAppRuleFromLanguageBar(
+                                  fengyu::AppInputMode::Chinese)
+                            : E_FAIL;
+        }
+        if (id == 163) {
+            return service_ ? service_->SetCurrentAppRuleFromLanguageBar(
+                                  std::nullopt)
+                            : E_FAIL;
+        }
+        if (id == 141 || id == 164) {
+            return service_ ? service_->OpenAppearanceSettingsFromLanguageBar()
                             : E_FAIL;
         }
         const char *schema = id == 100 ? "flypyShape"
@@ -997,9 +1208,46 @@ HRESULT GetSelectionRange(
     return S_OK;
 }
 
+HRESULT CollapseAndMoveCaret(
+    ITfContext *context, ITfRange *range, TfEditCookie cookie,
+    size_t text_utf16_len, size_t cursor_back) {
+    const HRESULT collapse_result = range->Collapse(cookie, TF_ANCHOR_END);
+    if (FAILED(collapse_result)) {
+        DebugLog("range-collapse", collapse_result);
+        return collapse_result;
+    }
+    if (cursor_back > 0) {
+        const size_t rewind = (std::min)(cursor_back, text_utf16_len);
+        if (rewind > 0 && rewind <= static_cast<size_t>(LONG_MAX)) {
+            LONG shifted = 0;
+            const HRESULT shift_result = range->ShiftStart(
+                cookie, -static_cast<LONG>(rewind), &shifted, nullptr);
+            if (SUCCEEDED(shift_result) && shifted < 0) {
+                const HRESULT start_collapse =
+                    range->Collapse(cookie, TF_ANCHOR_START);
+                if (FAILED(start_collapse)) {
+                    DebugLog("range-rewind-collapse", start_collapse);
+                    range->Collapse(cookie, TF_ANCHOR_END);
+                }
+            } else {
+                DebugLog("range-rewind-shift", shift_result,
+                         static_cast<WPARAM>(rewind));
+                range->Collapse(cookie, TF_ANCHOR_END);
+            }
+        }
+    }
+    TF_SELECTION selection{};
+    selection.range = range;
+    selection.style.ase = TF_AE_NONE;
+    selection.style.fInterimChar = FALSE;
+    const HRESULT selection_result = context->SetSelection(cookie, 1, &selection);
+    DebugLog("context-set-selection", selection_result);
+    return selection_result;
+}
+
 HRESULT ReplaceRangeAndMoveCaret(
     ITfContext *context, ITfRange *range, TfEditCookie cookie,
-    const std::wstring &text) {
+    const std::wstring &text, size_t cursor_back = 0) {
     if (text.size() > static_cast<size_t>(LONG_MAX)) {
         return E_INVALIDARG;
     }
@@ -1011,18 +1259,7 @@ HRESULT ReplaceRangeAndMoveCaret(
                  static_cast<WPARAM>(text.size()));
         return set_result;
     }
-    const HRESULT collapse_result = range->Collapse(cookie, TF_ANCHOR_END);
-    if (FAILED(collapse_result)) {
-        DebugLog("range-collapse", collapse_result);
-        return collapse_result;
-    }
-    TF_SELECTION selection{};
-    selection.range = range;
-    selection.style.ase = TF_AE_NONE;
-    selection.style.fInterimChar = FALSE;
-    const HRESULT selection_result = context->SetSelection(cookie, 1, &selection);
-    DebugLog("context-set-selection", selection_result);
-    return selection_result;
+    return CollapseAndMoveCaret(context, range, cookie, text.size(), cursor_back);
 }
 
 void ShowCandidates(CandidateWindow &, ITfContext *, TfEditCookie,
@@ -1070,9 +1307,11 @@ private:
 class FengYuEditSession final : public ITfEditSession {
 public:
     FengYuEditSession(std::shared_ptr<FengYuContextSession> state,
-                      std::wstring composition, std::wstring commit)
+                      std::wstring composition, std::wstring commit,
+                      size_t commit_cursor_back = 0)
         : state_(std::move(state)), composition_(std::move(composition)),
-          commit_(std::move(commit)) {
+          commit_(std::move(commit)),
+          commit_cursor_back_(commit_cursor_back) {
         InterlockedIncrement(&g_object_count);
     }
 
@@ -1193,16 +1432,21 @@ private:
     }
 
     HRESULT Commit(TfEditCookie cookie) {
+        if (commit_.size() > static_cast<size_t>(LONG_MAX)) {
+            return E_INVALIDARG;
+        }
         ITfRange *range = nullptr;
         HRESULT result = state_->composition
                              ? state_->composition->GetRange(&range)
                              : GetSelectionRange(state_->context, cookie, &range);
-        if (SUCCEEDED(result)) {
-            result = ReplaceRangeAndMoveCaret(
-                state_->context, range, cookie, commit_);
-        }
-        if (range) {
-            range->Release();
+        if (SUCCEEDED(result) && range) {
+            result = range->SetText(cookie, 0,
+                                    commit_.empty() ? nullptr : commit_.data(),
+                                    static_cast<LONG>(commit_.size()));
+            if (FAILED(result)) {
+                DebugLog("range-set-text", result,
+                         static_cast<WPARAM>(commit_.size()));
+            }
         }
         if (state_->composition) {
             const HRESULT end_result = state_->composition->EndComposition(cookie);
@@ -1211,6 +1455,13 @@ private:
             if (SUCCEEDED(result)) {
                 result = end_result;
             }
+        }
+        if (SUCCEEDED(result) && range) {
+            result = CollapseAndMoveCaret(state_->context, range, cookie,
+                                          commit_.size(), commit_cursor_back_);
+        }
+        if (range) {
+            range->Release();
         }
         return result;
     }
@@ -1237,15 +1488,18 @@ private:
     std::shared_ptr<FengYuContextSession> state_;
     std::wstring composition_;
     std::wstring commit_;
+    size_t commit_cursor_back_ = 0;
 };
 
 bool QueueEditSession(
     const std::shared_ptr<FengYuContextSession> &state, TfClientId client_id,
-    const std::wstring &composition, const std::wstring &commit) {
+    const std::wstring &composition, const std::wstring &commit,
+    size_t commit_cursor_back = 0) {
     if (!state || client_id == TF_CLIENTID_NULL) {
         return false;
     }
-    auto *edit_session = new FengYuEditSession(state, composition, commit);
+    auto *edit_session = new FengYuEditSession(state, composition, commit,
+                                               commit_cursor_back);
     HRESULT session_result = E_FAIL;
     HRESULT request_result = state->context->RequestEditSession(
         client_id, edit_session, TF_ES_SYNC | TF_ES_READWRITE, &session_result);
@@ -1264,8 +1518,12 @@ bool QueueEditSession(
 }
 
 FengYuTextService::FengYuTextService()
-    : state_(std::make_unique<FengYuTextServiceState>()) {
+    : current_process_(fengyu::CurrentProcessExecutableName()),
+      state_(std::make_unique<FengYuTextServiceState>()) {
     InterlockedIncrement(&g_object_count);
+    state_->SetCandidateCallbacks(
+        [this](size_t index) { SelectCandidateFromWindow(index); },
+        [this](int delta) { PageCandidatesFromWindow(delta); });
 }
 
 namespace {
@@ -1332,6 +1590,9 @@ void ShowCandidates(
 }
 
 FengYuTextService::~FengYuTextService() {
+    if (state_) {
+        state_->SetCandidateCallbacks({}, {});
+    }
     Deactivate();
     InterlockedDecrement(&g_object_count);
 }
@@ -1410,18 +1671,7 @@ HRESULT FengYuTextService::ActivateEx(
         key_sink_advised_ = SUCCEEDED(result);
     }
     if (SUCCEEDED(result)) {
-        state_->ReloadSchema();
-        full_width_ = ReadConfiguredBool(kFullWidthValue, false);
-        punctuation_.chinese = !ReadConfiguredBool(kAsciiPunctuationValue, false);
-        for (const auto &toggle : kPunctuationToggles) {
-            punctuation_.*toggle.field =
-                ReadConfiguredBool(toggle.value, FyPunctuationOptions{}.*toggle.field);
-        }
-        traditional_ = ReadConfiguredBool(kTraditionalValue, false);
-        light_candidate_theme_ =
-            ReadConfiguredBool(kCandidateLightThemeValue, false);
-        state_->SetPreferences(full_width_, punctuation_, traditional_);
-        state_->SetCandidateTheme(light_candidate_theme_);
+        ReloadAllSettings(true);
         DebugLog("schema-loaded");
     }
     if (FAILED(result)) {
@@ -1461,6 +1711,8 @@ HRESULT FengYuTextService::Deactivate() {
     }
     client_id_ = TF_CLIENTID_NULL;
     ascii_mode_ = false;
+    had_focus_ = false;
+    app_mode_applied_ = false;
     shift_tap_.Reset();
     DebugLog("deactivate-result");
     return S_OK;
@@ -1528,13 +1780,43 @@ HRESULT FengYuTextService::OnTestKeyDown(
 
 void FengYuTextService::NoteHostKey(ITfContext *context, WPARAM virtual_key) {
     // Keys passed to the host never reach the engine; tell it what the host
-    // typed so "3." keeps a half-width period. Repeated test callbacks for one
-    // key are harmless because the note is idempotent.
-    const auto session = context ? state_->Find(context) : nullptr;
-    if (!session || KeyStateDown(VK_CONTROL) || KeyStateDown(VK_MENU)) return;
-    const char character = static_cast<char>(
-        FyPrintableCharacter(virtual_key, KeyStateDown(VK_SHIFT)));
-    fy_session_note_host_text(session->session, &character, character ? 1 : 0);
+    // typed so "3.14" and "12:30" keep half-width '.' and ':'. Ignore pure
+    // modifier keys so pressing Shift before ':' never clears a preceding digit.
+    if (!context) return;
+    switch (virtual_key) {
+    case VK_SHIFT:
+    case VK_LSHIFT:
+    case VK_RSHIFT:
+    case VK_CONTROL:
+    case VK_LCONTROL:
+    case VK_RCONTROL:
+    case VK_MENU:
+    case VK_LMENU:
+    case VK_RMENU:
+    case VK_LWIN:
+    case VK_RWIN:
+    case VK_CAPITAL:
+    case VK_NUMLOCK:
+    case VK_SCROLL:
+        return;
+    default:
+        break;
+    }
+    if (KeyStateDown(VK_CONTROL) || KeyStateDown(VK_MENU) ||
+        KeyStateDown(VK_LWIN) || KeyStateDown(VK_RWIN)) {
+        return;
+    }
+    const bool shift = KeyStateDown(VK_SHIFT);
+    char character = static_cast<char>(FyPrintableCharacter(virtual_key, shift));
+    if (character == 0 && virtual_key >= VK_NUMPAD0 &&
+        virtual_key <= VK_NUMPAD9 && !shift &&
+        (GetKeyState(VK_NUMLOCK) & 1) != 0) {
+        character = static_cast<char>('0' + (virtual_key - VK_NUMPAD0));
+    } else if (character == 0 && virtual_key >= 'A' && virtual_key <= 'Z') {
+        character = static_cast<char>(shift ? virtual_key
+                                            : (virtual_key - 'A' + 'a'));
+    }
+    state_->NoteHostChar(context, character);
 }
 
 HRESULT FengYuTextService::OnTestKeyUp(
@@ -1571,6 +1853,7 @@ HRESULT FengYuTextService::OnKeyDown(
     uint32_t key = 0;
     uint32_t modifiers = 0;
     if (!MapKey(context, virtual_key, &key, &modifiers)) {
+        if (!ascii_mode_) NoteHostKey(context, virtual_key);
         DebugLog("key-down-unmapped", S_OK, virtual_key, FALSE);
         return S_OK;
     }
@@ -1580,25 +1863,71 @@ HRESULT FengYuTextService::OnKeyDown(
         DebugLog("key-down-engine-rejected", S_OK, virtual_key, FALSE);
         return S_OK;
     }
-    fy_snapshot snapshot{};
-    if (!fy_session_snapshot(session->session, &snapshot)) {
-        fy_session_reset(session->session);
-        state_->Remove(context);
-        return E_FAIL;
-    }
-    const std::wstring composition = Utf8ToWide(
-        snapshot.composition, snapshot.composition_len);
-    const std::wstring commit = Utf8ToWide(snapshot.commit, snapshot.commit_len);
-    DebugLog("snapshot", S_OK,
-             static_cast<WPARAM>(composition.size()), !commit.empty());
-    if (!QueueEditSession(session, client_id_, composition, commit)) {
-        fy_session_reset(session->session);
-        state_->Remove(context);
+    if (!ApplySnapshotToContext(context, session)) {
         return S_OK;
     }
     *eaten = TRUE;
     DebugLog("key-down-eaten", S_OK, virtual_key, TRUE);
     return S_OK;
+}
+
+bool FengYuTextService::ApplySnapshotToContext(
+    ITfContext *context, const std::shared_ptr<FengYuContextSession> &session) {
+    if (!context || !session) return false;
+    fy_snapshot snapshot{};
+    if (!fy_session_snapshot(session->session, &snapshot)) {
+        fy_session_reset(session->session);
+        state_->Remove(context);
+        return false;
+    }
+    const std::wstring composition =
+        Utf8ToWide(snapshot.composition, snapshot.composition_len);
+    const std::wstring commit = Utf8ToWide(snapshot.commit, snapshot.commit_len);
+    DebugLog("snapshot", S_OK, static_cast<WPARAM>(composition.size()),
+             !commit.empty());
+    if (!QueueEditSession(session, client_id_, composition, commit,
+                          snapshot.commit_cursor_back)) {
+        fy_session_reset(session->session);
+        state_->Remove(context);
+        return false;
+    }
+    return true;
+}
+
+void FengYuTextService::SelectCandidateFromWindow(size_t index) {
+    if (client_id_ == TF_CLIENTID_NULL || !thread_manager_) return;
+    ITfDocumentMgr *document_manager = nullptr;
+    ITfContext *context = nullptr;
+    if (SUCCEEDED(thread_manager_->GetFocus(&document_manager)) &&
+        document_manager) {
+        document_manager->GetTop(&context);
+        document_manager->Release();
+    }
+    if (!context) return;
+    if (const auto session = state_->Find(context)) {
+        if (fy_session_select_candidate(session->session, index)) {
+            ApplySnapshotToContext(context, session);
+        }
+    }
+    context->Release();
+}
+
+void FengYuTextService::PageCandidatesFromWindow(int delta) {
+    if (client_id_ == TF_CLIENTID_NULL || !thread_manager_) return;
+    ITfDocumentMgr *document_manager = nullptr;
+    ITfContext *context = nullptr;
+    if (SUCCEEDED(thread_manager_->GetFocus(&document_manager)) &&
+        document_manager) {
+        document_manager->GetTop(&context);
+        document_manager->Release();
+    }
+    if (!context) return;
+    if (const auto session = state_->Find(context)) {
+        if (fy_session_page(session->session, delta)) {
+            ApplySnapshotToContext(context, session);
+        }
+    }
+    context->Release();
 }
 
 HRESULT FengYuTextService::OnKeyUp(
@@ -1638,6 +1967,12 @@ HRESULT FengYuTextService::ToggleInputMode(ITfContext *context) {
         }
     }
     ascii_mode_ = !ascii_mode_;
+    remember_app_mode_ = fengyu::RememberAppMode();
+    if (remember_app_mode_ && !current_process_.empty()) {
+        fengyu::WriteRememberedAppMode(
+            current_process_, ascii_mode_ ? fengyu::AppInputMode::Ascii
+                                          : fengyu::AppInputMode::Chinese);
+    }
     if (language_bar_button_) language_bar_button_->NotifyModeChanged();
     DebugLog(ascii_mode_ ? "input-mode-english" : "input-mode-chinese");
     return S_OK;
@@ -1660,7 +1995,8 @@ HRESULT FengYuTextService::ToggleInputModeFromLanguageBar() {
 
 HRESULT FengYuTextService::SetFullWidthFromLanguageBar(bool enabled) {
     full_width_ = enabled;
-    state_->SetPreferences(full_width_, punctuation_, traditional_);
+    state_->SetPreferences(full_width_, punctuation_, traditional_,
+                           auto_pair_punct_);
     const bool saved = WriteConfiguredBool(kFullWidthValue, enabled);
     if (language_bar_button_) language_bar_button_->NotifyModeChanged();
     DebugLog(enabled ? "character-width-full" : "character-width-half",
@@ -1673,16 +2009,28 @@ HRESULT FengYuTextService::TogglePunctuationFromLanguageBar(UINT command) {
     if (!toggle) return E_INVALIDARG;
     bool &enabled = punctuation_.*toggle->field;
     enabled = !enabled;
-    state_->SetPreferences(full_width_, punctuation_, traditional_);
+    state_->SetPreferences(full_width_, punctuation_, traditional_,
+                           auto_pair_punct_);
     const bool saved = WriteConfiguredBool(toggle->value, enabled);
     DebugLog("punctuation-key-toggle", saved ? S_OK : E_FAIL,
              static_cast<WPARAM>(command), enabled);
     return saved ? S_OK : E_FAIL;
 }
 
+HRESULT FengYuTextService::ToggleAutoPairFromLanguageBar() {
+    auto_pair_punct_ = !auto_pair_punct_;
+    state_->SetPreferences(full_width_, punctuation_, traditional_,
+                           auto_pair_punct_);
+    const bool saved = fengyu::SetAutoPairPunctuation(auto_pair_punct_);
+    DebugLog("auto-pair-punct-toggle", saved ? S_OK : E_FAIL, 0,
+             auto_pair_punct_ ? TRUE : FALSE);
+    return saved ? S_OK : E_FAIL;
+}
+
 HRESULT FengYuTextService::SetAsciiPunctuationFromLanguageBar(bool enabled) {
     punctuation_.chinese = !enabled;
-    state_->SetPreferences(full_width_, punctuation_, traditional_);
+    state_->SetPreferences(full_width_, punctuation_, traditional_,
+                           auto_pair_punct_);
     const bool saved = WriteConfiguredBool(kAsciiPunctuationValue, enabled);
     if (language_bar_button_) language_bar_button_->NotifyModeChanged();
     DebugLog(enabled ? "punctuation-ascii" : "punctuation-chinese",
@@ -1692,7 +2040,8 @@ HRESULT FengYuTextService::SetAsciiPunctuationFromLanguageBar(bool enabled) {
 
 HRESULT FengYuTextService::SetTraditionalFromLanguageBar(bool enabled) {
     traditional_ = enabled;
-    state_->SetPreferences(full_width_, punctuation_, traditional_);
+    state_->SetPreferences(full_width_, punctuation_, traditional_,
+                           auto_pair_punct_);
     const bool saved = WriteConfiguredBool(kTraditionalValue, enabled);
     if (language_bar_button_) language_bar_button_->NotifyModeChanged();
     DebugLog(enabled ? "script-traditional" : "script-simplified",
@@ -1707,6 +2056,141 @@ HRESULT FengYuTextService::SetCandidateThemeFromLanguageBar(bool light) {
     DebugLog(light ? "candidate-theme-light" : "candidate-theme-dark",
              saved ? S_OK : E_FAIL);
     return saved ? S_OK : E_FAIL;
+}
+
+HRESULT FengYuTextService::SetCandidateLayoutFromLanguageBar(
+    fengyu::CandidateLayoutDirection layout) {
+    appearance_.layout = layout;
+    state_->SetCandidateAppearance(appearance_);
+    const bool saved = fengyu::SetCandidateLayout(layout);
+    DebugLog(layout == fengyu::CandidateLayoutDirection::Vertical
+                 ? "candidate-layout-vertical"
+                 : "candidate-layout-horizontal",
+             saved ? S_OK : E_FAIL);
+    return saved ? S_OK : E_FAIL;
+}
+
+HRESULT FengYuTextService::SetCandidateDensityFromLanguageBar(
+    fengyu::CandidateDensity density) {
+    appearance_.density = density;
+    state_->SetCandidateAppearance(appearance_);
+    const bool saved = fengyu::SetCandidateDensity(density);
+    DebugLog("candidate-density", saved ? S_OK : E_FAIL,
+             static_cast<WPARAM>(density));
+    return saved ? S_OK : E_FAIL;
+}
+
+HRESULT FengYuTextService::ToggleRememberAppModeFromLanguageBar() {
+    remember_app_mode_ = !remember_app_mode_;
+    const bool saved = fengyu::SetRememberAppMode(remember_app_mode_);
+    if (remember_app_mode_ && !current_process_.empty()) {
+        fengyu::WriteRememberedAppMode(
+            current_process_, ascii_mode_ ? fengyu::AppInputMode::Ascii
+                                          : fengyu::AppInputMode::Chinese);
+    }
+    DebugLog("remember-app-mode-toggle", saved ? S_OK : E_FAIL, 0,
+             remember_app_mode_ ? TRUE : FALSE);
+    return saved ? S_OK : E_FAIL;
+}
+
+HRESULT FengYuTextService::SetCurrentAppRuleFromLanguageBar(
+    std::optional<fengyu::AppInputMode> mode) {
+    if (current_process_.empty()) return S_FALSE;
+    ReloadAppRulesIfChanged(true);
+    if (mode.has_value()) {
+        fengyu::SetUserAppModeRule(&app_rules_, current_process_, *mode);
+    } else {
+        fengyu::RemoveUserAppModeRule(&app_rules_, current_process_);
+    }
+    const auto path = fengyu::AppRulesFilePath();
+    const bool saved =
+        !path.empty() && fengyu::SaveAppModeRulesFile(path, app_rules_);
+    ReloadAppRulesIfChanged(true);
+    if (mode.has_value()) {
+        const bool target_ascii = (*mode == fengyu::AppInputMode::Ascii);
+        if (ascii_mode_ != target_ascii) {
+            ascii_mode_ = target_ascii;
+            if (language_bar_button_) language_bar_button_->NotifyModeChanged();
+        }
+        if (remember_app_mode_) {
+            fengyu::WriteRememberedAppMode(current_process_, *mode);
+        }
+    } else {
+        fengyu::ClearRememberedAppMode(current_process_);
+        ApplyResolvedAppMode(true);
+    }
+    DebugLog("app-rule-update", saved ? S_OK : E_FAIL);
+    return saved ? S_OK : E_FAIL;
+}
+
+HRESULT FengYuTextService::OpenAppearanceSettingsFromLanguageBar() {
+    const auto result = fengyu::ShowAppearanceSettingsDialog(
+        GetForegroundWindow(), current_process_);
+    if (result != fengyu::AppearanceSettingsResult::Saved) return S_FALSE;
+    ReloadAllSettings(false);
+    ApplyResolvedAppMode(true);
+    return S_OK;
+}
+
+void FengYuTextService::ReloadAppRulesIfChanged(bool force) {
+    std::error_code fs_error;
+    const auto path = fengyu::AppRulesFilePath();
+    std::optional<std::filesystem::file_time_type> current_ts;
+    if (!path.empty() && std::filesystem::exists(path, fs_error) && !fs_error) {
+        const auto ts = std::filesystem::last_write_time(path, fs_error);
+        if (!fs_error) current_ts = ts;
+    }
+    if (!force && current_ts == app_rules_timestamp_) return;
+    app_rules_timestamp_ = current_ts;
+    fengyu::AppModeRuleDocument loaded;
+    if (!path.empty() && fengyu::LoadAppModeRulesFile(path, &loaded)) {
+        app_rules_ = std::move(loaded);
+    } else if (path.empty() || !current_ts.has_value()) {
+        app_rules_ = {};
+    }
+}
+
+void FengYuTextService::ApplyResolvedAppMode(bool allow_when_focused) {
+    if (!allow_when_focused && had_focus_ && app_mode_applied_) return;
+    const auto remembered =
+        (remember_app_mode_ && !current_process_.empty())
+            ? fengyu::ReadRememberedAppMode(current_process_)
+            : std::nullopt;
+    const auto resolved = fengyu::ResolveAppInputMode(
+        current_process_, app_rules_, remember_app_mode_, remembered);
+    if (resolved.has_value()) {
+        const bool target_ascii = (*resolved == fengyu::AppInputMode::Ascii);
+        if (ascii_mode_ != target_ascii) {
+            ascii_mode_ = target_ascii;
+            if (language_bar_button_) language_bar_button_->NotifyModeChanged();
+        }
+    }
+    app_mode_applied_ = true;
+}
+
+void FengYuTextService::ReloadAllSettings(bool apply_app_mode) {
+    state_->ReloadSchema();
+    full_width_ = ReadConfiguredBool(kFullWidthValue, false);
+    punctuation_.chinese = !ReadConfiguredBool(kAsciiPunctuationValue, false);
+    for (const auto &toggle : kPunctuationToggles) {
+        punctuation_.*toggle.field =
+            ReadConfiguredBool(toggle.value, FyPunctuationOptions{}.*toggle.field);
+    }
+    auto_pair_punct_ = fengyu::AutoPairPunctuation();
+    traditional_ = ReadConfiguredBool(kTraditionalValue, false);
+    light_candidate_theme_ =
+        ReadConfiguredBool(kCandidateLightThemeValue, false);
+    remember_app_mode_ = fengyu::RememberAppMode();
+    appearance_ = fengyu::ReadCandidateAppearance();
+    ReloadAppRulesIfChanged(apply_app_mode);
+
+    state_->SetPreferences(full_width_, punctuation_, traditional_,
+                           auto_pair_punct_);
+    state_->SetCandidateTheme(light_candidate_theme_);
+    state_->SetCandidateAppearance(appearance_);
+    if (apply_app_mode) {
+        ApplyResolvedAppMode(true);
+    }
 }
 
 void FengYuTextService::ReloadCustomPhrases() {
@@ -1743,19 +2227,26 @@ HRESULT FengYuTextService::OnUninitDocumentMgr(ITfDocumentMgr *document_manager)
 
 HRESULT FengYuTextService::OnSetFocus(
     ITfDocumentMgr *focused, ITfDocumentMgr *previous) {
-    state_->ReloadSchema();
     if (previous && previous != focused) {
         RemoveDocumentManager(previous);
     }
+    if (!focused) {
+        had_focus_ = false;
+        return S_OK;
+    }
+    const bool gaining_app_focus = !had_focus_ || !app_mode_applied_;
+    ReloadAllSettings(false);
     if (state_->CustomPhrasesChanged()) {
         ReloadCustomPhrases();
     }
-    if (focused) {
-        ITfContext *context = nullptr;
-        if (SUCCEEDED(focused->GetTop(&context)) && context) {
-            ConfigureInputMode(context);
-            context->Release();
-        }
+    if (gaining_app_focus) {
+        ApplyResolvedAppMode(true);
+    }
+    had_focus_ = true;
+    ITfContext *context = nullptr;
+    if (SUCCEEDED(focused->GetTop(&context)) && context) {
+        ConfigureInputMode(context);
+        context->Release();
     }
     return S_OK;
 }

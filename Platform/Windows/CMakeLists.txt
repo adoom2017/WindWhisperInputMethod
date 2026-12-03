@@ -4,9 +4,21 @@ if(WIN32)
   target_include_directories(fy_engine_tsf PUBLIC ../../Core/include)
   target_compile_definitions(fy_engine_tsf PUBLIC FY_ENGINE_STATIC)
   set_property(TARGET fy_engine_tsf PROPERTY MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
-  add_library(fy_tsf SHARED TSF/FengYuTextService.cpp TSF/FengYuResources.rc TSF/FengYuTextService.def TSF/WindowsKeyMapper.cpp TSF/InputModeIcon.cpp CandidateWindow/CandidateWindow.cpp Settings/CustomPhraseEditor.cpp Settings/CustomPhraseStore.cpp Settings/SettingsStore.cpp)
+  add_library(fy_tsf SHARED
+    TSF/FengYuTextService.cpp
+    TSF/FengYuResources.rc
+    TSF/FengYuTextService.def
+    TSF/WindowsKeyMapper.cpp
+    TSF/InputModeIcon.cpp
+    CandidateWindow/CandidateLayout.cpp
+    CandidateWindow/CandidateWindow.cpp
+    Settings/AppModeRules.cpp
+    Settings/AppearanceSettingsDialog.cpp
+    Settings/CustomPhraseEditor.cpp
+    Settings/CustomPhraseStore.cpp
+    Settings/SettingsStore.cpp)
   target_include_directories(fy_tsf PRIVATE ${CMAKE_CURRENT_LIST_DIR}/../../Core/include)
-  target_link_libraries(fy_tsf PRIVATE fy_engine_tsf ole32 oleaut32 user32 gdi32 comctl32 comdlg32 dwmapi uxtheme uuid)
+  target_link_libraries(fy_tsf PRIVATE fy_engine_tsf ole32 oleaut32 advapi32 user32 gdi32 comctl32 comdlg32 dwmapi uxtheme uuid)
   set_property(TARGET fy_tsf PROPERTY MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
   set_target_properties(fy_tsf PROPERTIES OUTPUT_NAME "fy_tsf")
   add_custom_command(TARGET fy_tsf POST_BUILD
@@ -28,11 +40,17 @@ if(WIN32)
   add_executable(fy_custom_phrase_store_test Settings/CustomPhraseStore.cpp Settings/CustomPhraseStoreTest.cpp)
   add_test(NAME custom_phrase_store COMMAND fy_custom_phrase_store_test)
 
+  add_executable(fy_app_mode_rules_test Settings/AppModeRules.cpp Settings/AppModeRulesTest.cpp)
+  add_test(NAME app_mode_rules COMMAND fy_app_mode_rules_test)
+
   add_executable(fy_input_mode_icon_test TSF/InputModeIcon.cpp TSF/InputModeIconTest.cpp)
   target_link_libraries(fy_input_mode_icon_test PRIVATE user32 gdi32 advapi32)
   add_test(NAME input_mode_icon COMMAND fy_input_mode_icon_test)
 
-  add_executable(fy_candidate_window_test CandidateWindow/CandidateWindow.cpp CandidateWindow/CandidateWindowTest.cpp)
+  add_executable(fy_candidate_layout_test CandidateWindow/CandidateLayout.cpp CandidateWindow/CandidateLayoutTest.cpp)
+  add_test(NAME candidate_layout COMMAND fy_candidate_layout_test)
+
+  add_executable(fy_candidate_window_test CandidateWindow/CandidateLayout.cpp CandidateWindow/CandidateWindow.cpp CandidateWindow/CandidateWindowTest.cpp)
   target_link_libraries(fy_candidate_window_test PRIVATE user32 gdi32 dwmapi)
   add_test(NAME candidate_window COMMAND fy_candidate_window_test)
 

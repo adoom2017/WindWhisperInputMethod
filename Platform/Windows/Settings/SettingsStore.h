@@ -1,5 +1,65 @@
 #pragma once
+
 #ifdef _WIN32
+#include <filesystem>
+#include <optional>
 #include <string>
-namespace fengyu { std::wstring DataDirectory(); bool SetTraditional(bool); bool Traditional(); }
+#include <string_view>
+
+#include "../CandidateWindow/CandidateLayout.h"
+#include "AppModeRules.h"
+
+namespace fengyu {
+
+std::wstring DataDirectory();
+std::filesystem::path AppRulesFilePath();
+
+// Returns the normalized lowercase executable basename of the host process
+// running this TSF DLL (e.g. "code.exe", "notepad.exe").
+std::string CurrentProcessExecutableName();
+
+// UTF-8 <-> UTF-16 helpers for Win32 UI and settings layers.
+std::wstring Utf8ToWideString(std::string_view utf8);
+std::string WideToUtf8String(std::wstring_view wide);
+
+// General settings persisted in HKCU\Software\WindWhisper\InputMethod.
+bool Traditional();
+bool SetTraditional(bool value);
+
+bool RememberAppMode();
+bool SetRememberAppMode(bool value);
+
+bool AutoPairPunctuation();
+bool SetAutoPairPunctuation(bool value);
+
+// Per-app remembered input mode persisted across TSF host processes in
+// HKCU\Software\WindWhisper\InputMethod\AppModeMemory.
+std::optional<AppInputMode> ReadRememberedAppMode(std::string_view process_name);
+bool WriteRememberedAppMode(std::string_view process_name, AppInputMode mode);
+bool ClearRememberedAppMode(std::string_view process_name);
+bool ClearAllRememberedAppModes();
+
+// Candidate window appearance settings.
+std::wstring ChineseFont();
+bool SetChineseFont(const std::wstring &font_name);
+
+std::wstring EnglishFont();
+bool SetEnglishFont(const std::wstring &font_name);
+
+CandidateLayoutDirection CandidateLayout();
+bool SetCandidateLayout(CandidateLayoutDirection layout);
+
+CandidateDensity CandidateDensitySetting();
+bool SetCandidateDensity(CandidateDensity density);
+
+int CandidateCornerRadius();
+bool SetCandidateCornerRadius(int radius);
+
+int CandidatePanelPadding();
+bool SetCandidatePanelPadding(int padding);
+
+CandidateAppearance ReadCandidateAppearance();
+bool WriteCandidateAppearance(const CandidateAppearance &appearance);
+
+}  // namespace fengyu
 #endif
