@@ -6,6 +6,10 @@ enum M5SmokeTest {
         do {
             try verifyThemeFallbacks()
             print("themeFallbacks=passed")
+            try verifyDualFontTypography()
+            print("dualFontTypography=passed")
+            try verifyDensityCornerRadiusPaddingLayouts()
+            print("densityCornerRadiusPadding=passed")
             try verifyHorizontalLayout()
             print("horizontalLayout=passed")
             try verifySinglePagePaginationVisibility()
@@ -111,6 +115,135 @@ enum M5SmokeTest {
             accessible.cornerRadius < normal.cornerRadius
         else {
             throw InputEngineError.smokeAssertion("candidate accessibility theme fallback is incorrect.")
+        }
+    }
+
+    private static func verifyDualFontTypography() throws {
+        let runs = CandidateWindowTypography.splitRuns("风语Swift6候选123")
+        guard runs == [
+            CandidateTextRun(text: "风语", isEnglish: false),
+            CandidateTextRun(text: "Swift6", isEnglish: true),
+            CandidateTextRun(text: "候选", isEnglish: false),
+            CandidateTextRun(text: "123", isEnglish: true),
+        ] else {
+            throw InputEngineError.smokeAssertion("per-run CJK/English font segmentation is incorrect.")
+        }
+
+        let environment = CandidateAccessibilityEnvironment(
+            reduceTransparency: false,
+            increaseContrast: false,
+            reduceMotion: true
+        )
+        var settings = FengYuSettingsSnapshot.defaults
+        settings.chineseFontName = "Songti SC"
+        settings.englishFontName = "Menlo"
+        let theme = CandidateWindowTheme.system(environment: environment, settings: settings)
+        let attributed = theme.typography.attributedString(for: "风语Swift6", role: .primary)
+        let chineseFont = attributed.attribute(.font, at: 0, effectiveRange: nil) as? NSFont
+        let englishFont = attributed.attribute(.font, at: 2, effectiveRange: nil) as? NSFont
+        guard let chineseFont, let englishFont else {
+            throw InputEngineError.smokeAssertion("dual-font attributed string did not apply fonts.")
+        }
+        if NSFontManager.shared.availableFontFamilies.contains("Songti SC"),
+            NSFontManager.shared.availableFontFamilies.contains("Menlo")
+        {
+            guard chineseFont.familyName != englishFont.familyName,
+                englishFont.familyName == "Menlo"
+            else {
+                throw InputEngineError.smokeAssertion(
+                    "distinct Chinese/English fonts were not applied to their respective runs."
+                )
+            }
+        }
+
+        // Verify layout measurement uses the exact same attributed string width.
+        let measured = theme.typography.measure("风语Swift6", role: .primary)
+        guard abs(measured.width - attributed.size().width) < 0.001,
+            abs(measured.height - attributed.size().height) < 0.001
+        else {
+            throw InputEngineError.smokeAssertion("layout measurement diverged from attributed string metrics.")
+        }
+
+        // Verify fallback for unknown font names never crashes or returns zero metrics.
+        var fallbackSettings = FengYuSettingsSnapshot.defaults
+        fallbackSettings.chineseFontName = "NonExistentChineseFontXYZ"
+        fallbackSettings.englishFontName = "NonExistentEnglishFontXYZ"
+        let fallbackTheme = CandidateWindowTheme.system(
+            environment: environment,
+            settings: fallbackSettings
+        )
+        guard fallbackTheme.typography.measure("风语123", role: .primary).width > 0 else {
+            throw InputEngineError.smokeAssertion("unknown custom font did not fall back safely.")
+        }
+
+        // Verify optional preedit layout & measurement.
+        let preeditModel = CandidateWindowModel(menu: previewMenu, preedit: "feng'yu 123")
+        let horizontalWithPreedit = CandidateHorizontalLayout.make(model: preeditModel, theme: theme)
+        let verticalWithPreedit = CandidateVerticalLayout.make(model: preeditModel, theme: theme)
+        guard !horizontalWithPreedit.preeditFrame.isEmpty,
+            !verticalWithPreedit.preeditFrame.isEmpty,
+            horizontalWithPreedit.candidateFrames[0].minY > horizontalWithPreedit.preeditFrame.maxY,
+            verticalWithPreedit.candidateFrames[0].minY > verticalWithPreedit.preeditFrame.maxY
+        else {
+            throw InputEngineError.smokeAssertion("preedit layout frame was not reserved cleanly.")
+        }
+    }
+
+    private static func verifyDensityCornerRadiusPaddingLayouts() throws {
+        let environment = CandidateAccessibilityEnvironment(
+            reduceTransparency: false,
+            increaseContrast: false,
+            reduceMotion: true
+        )
+        var compactSettings = FengYuSettingsSnapshot.defaults
+        compactSettings.candidateLayoutDensity = .compact
+        compactSettings.candidateCornerRadius = 2
+        compactSettings.candidatePadding = 2
+
+        var standardSettings = FengYuSettingsSnapshot.defaults
+        standardSettings.candidateLayoutDensity = .standard
+        standardSettings.candidateCornerRadius = 8
+        standardSettings.candidatePadding = 4
+
+        var relaxedSettings = FengYuSettingsSnapshot.defaults
+        relaxedSettings.candidateLayoutDensity = .relaxed
+        relaxedSettings.candidateCornerRadius = 14
+        relaxedSettings.candidatePadding = 10
+
+        let compactTheme = CandidateWindowTheme.system(environment: environment, settings: compactSettings)
+        let standardTheme = CandidateWindowTheme.system(environment: environment, settings: standardSettings)
+        let relaxedTheme = CandidateWindowTheme.system(environment: environment, settings: relaxedSettings)
+
+        guard compactTheme.candidateHeight < standardTheme.candidateHeight,
+            standardTheme.candidateHeight < relaxedTheme.candidateHeight,
+            compactTheme.cornerRadius == 2,
+            standardTheme.cornerRadius == 8,
+            relaxedTheme.cornerRadius == 14,
+            compactTheme.horizontalPadding == 2,
+            standardTheme.horizontalPadding == 4,
+            relaxedTheme.horizontalPadding == 10
+        else {
+            throw InputEngineError.smokeAssertion("density/cornerRadius/padding metrics were not applied to theme.")
+        }
+
+        let compactVertical = CandidateVerticalLayout.make(model: longTextModel, theme: compactTheme)
+        let standardVertical = CandidateVerticalLayout.make(model: longTextModel, theme: standardTheme)
+        let relaxedVertical = CandidateVerticalLayout.make(model: longTextModel, theme: relaxedTheme)
+        guard compactVertical.size.height < standardVertical.size.height,
+            standardVertical.size.height < relaxedVertical.size.height,
+            compactVertical.candidateFrames[0].minX == 2,
+            relaxedVertical.candidateFrames[0].minX == 10
+        else {
+            throw InputEngineError.smokeAssertion("vertical layout did not reflect density and padding settings.")
+        }
+
+        let compactHorizontal = CandidateHorizontalLayout.make(model: longTextModel, theme: compactTheme)
+        let relaxedHorizontal = CandidateHorizontalLayout.make(model: longTextModel, theme: relaxedTheme)
+        guard compactHorizontal.size.height < relaxedHorizontal.size.height,
+            compactHorizontal.candidateFrames[0].minX == 2,
+            relaxedHorizontal.candidateFrames[0].minX == 10
+        else {
+            throw InputEngineError.smokeAssertion("horizontal layout did not reflect density and padding settings.")
         }
     }
 
@@ -232,21 +365,23 @@ enum M5SmokeTest {
         for environment in environments {
             for appearanceName in appearances {
                 let theme = CandidateWindowTheme.system(environment: environment)
-                let view = CandidateListView(frame: .zero)
-                view.appearance = NSAppearance(named: appearanceName)
-                view.update(model: longTextModel, theme: theme)
-                view.frame = NSRect(origin: .zero, size: view.preferredSize)
-                guard
-                    let representation = view.bitmapImageRepForCachingDisplay(in: view.bounds)
-                else {
-                    throw InputEngineError.smokeAssertion("candidate snapshot bitmap could not be created.")
-                }
-                view.cacheDisplay(in: view.bounds, to: representation)
-                guard
-                    let png = representation.representation(using: .png, properties: [:]),
-                    png.count > 1_000
-                else {
-                    throw InputEngineError.smokeAssertion("candidate visual snapshot was empty.")
+                for orientation in CandidateOrientation.allCases {
+                    let view = CandidateListView(frame: .zero)
+                    view.appearance = NSAppearance(named: appearanceName)
+                    view.update(model: longTextModel, theme: theme, orientation: orientation)
+                    view.frame = NSRect(origin: .zero, size: view.preferredSize)
+                    guard
+                        let representation = view.bitmapImageRepForCachingDisplay(in: view.bounds)
+                    else {
+                        throw InputEngineError.smokeAssertion("candidate snapshot bitmap could not be created.")
+                    }
+                    view.cacheDisplay(in: view.bounds, to: representation)
+                    guard
+                        let png = representation.representation(using: .png, properties: [:]),
+                        png.count > 1_000
+                    else {
+                        throw InputEngineError.smokeAssertion("candidate visual snapshot was empty.")
+                    }
                 }
             }
         }

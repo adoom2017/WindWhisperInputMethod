@@ -15,15 +15,189 @@ struct CandidateAccessibilityEnvironment: Equatable, Sendable {
     }
 }
 
+enum CandidateTextRole: Equatable, Sendable {
+    case primary
+    case comment
+    case shortcut(highlighted: Bool)
+    case pageLabel
+    case preedit
+}
+
+struct CandidateTextRun: Equatable, Sendable {
+    let text: String
+    let isEnglish: Bool
+}
+
+struct CandidateWindowTypography: Equatable, Sendable {
+    let chineseFontName: String
+    let englishFontName: String
+    let primaryFontSize: CGFloat
+    let commentFontSize: CGFloat
+    let shortcutFontSize: CGFloat
+
+    static func splitRuns(_ text: String) -> [CandidateTextRun] {
+        guard !text.isEmpty else {
+            return []
+        }
+        var runs = [CandidateTextRun]()
+        var currentText = ""
+        var currentIsEnglish: Bool?
+
+        for scalar in text.unicodeScalars {
+            let isEnglish = Self.usesEnglishFont(scalar)
+            if let existing = currentIsEnglish, existing != isEnglish {
+                runs.append(CandidateTextRun(text: currentText, isEnglish: existing))
+                currentText = ""
+            }
+            currentIsEnglish = isEnglish
+            currentText.unicodeScalars.append(scalar)
+        }
+        if let existing = currentIsEnglish, !currentText.isEmpty {
+            runs.append(CandidateTextRun(text: currentText, isEnglish: existing))
+        }
+        return runs
+    }
+
+    /// ASCII, digits, and basic/extended Latin use the configured English font;
+    /// CJK characters, Chinese punctuation, and other scripts use the Chinese font.
+    static func usesEnglishFont(_ scalar: UnicodeScalar) -> Bool {
+        scalar.value <= 0x024F
+    }
+
+    static func resolveFont(
+        named rawName: String,
+        size: CGFloat,
+        weight: NSFont.Weight = .regular,
+        monospacedDigits: Bool = false
+    ) -> NSFont {
+        let trimmed = rawName.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmed.isEmpty {
+            if let direct = NSFont(name: trimmed, size: size) {
+                if weight >= .semibold {
+                    return NSFontManager.shared.convert(direct, toHaveTrait: .boldFontMask)
+                }
+                return direct
+            }
+            let traits: NSFontTraitMask = weight >= .semibold ? .boldFontMask : []
+            let fontWeight = weight >= .semibold ? 9 : 5
+            if let byFamily = NSFontManager.shared.font(
+                withFamily: trimmed,
+                traits: traits,
+                weight: fontWeight,
+                size: size
+            ) {
+                return byFamily
+            }
+        }
+        if monospacedDigits {
+            return NSFont.monospacedDigitSystemFont(ofSize: size, weight: weight)
+        }
+        return NSFont.systemFont(ofSize: size, weight: weight)
+    }
+
+    func fonts(for role: CandidateTextRole) -> (chinese: NSFont, english: NSFont) {
+        switch role {
+        case .primary:
+            return (
+                Self.resolveFont(named: chineseFontName, size: primaryFontSize),
+                Self.resolveFont(named: englishFontName, size: primaryFontSize)
+            )
+        case .comment, .preedit:
+            return (
+                Self.resolveFont(named: chineseFontName, size: commentFontSize),
+                Self.resolveFont(named: englishFontName, size: commentFontSize)
+            )
+        case let .shortcut(highlighted):
+            let weight: NSFont.Weight = highlighted ? .semibold : .regular
+            return (
+                Self.resolveFont(
+                    named: chineseFontName,
+                    size: shortcutFontSize,
+                    weight: weight,
+                    monospacedDigits: true
+                ),
+                Self.resolveFont(
+                    named: englishFontName,
+                    size: shortcutFontSize,
+                    weight: weight,
+                    monospacedDigits: true
+                )
+            )
+        case .pageLabel:
+            return (
+                Self.resolveFont(
+                    named: chineseFontName,
+                    size: commentFontSize,
+                    monospacedDigits: true
+                ),
+                Self.resolveFont(
+                    named: englishFontName,
+                    size: commentFontSize,
+                    monospacedDigits: true
+                )
+            )
+        }
+    }
+
+    func attributedString(
+        for text: String,
+        role: CandidateTextRole,
+        color: NSColor? = nil,
+        paragraphStyle: NSParagraphStyle? = nil
+    ) -> NSAttributedString {
+        guard !text.isEmpty else {
+            return NSAttributedString()
+        }
+        let pair = fonts(for: role)
+        let result = NSMutableAttributedString()
+        for run in Self.splitRuns(text) {
+            var attributes: [NSAttributedString.Key: Any] = [
+                .font: run.isEnglish ? pair.english : pair.chinese,
+            ]
+            if let color {
+                attributes[.foregroundColor] = color
+            }
+            if let paragraphStyle {
+                attributes[.paragraphStyle] = paragraphStyle
+            }
+            result.append(NSAttributedString(string: run.text, attributes: attributes))
+        }
+        return result
+    }
+
+    func measure(_ text: String, role: CandidateTextRole) -> NSSize {
+        guard !text.isEmpty else {
+            return .zero
+        }
+        return attributedString(for: text, role: role).size()
+    }
+
+    func maximumLineHeight(for role: CandidateTextRole) -> CGFloat {
+        let pair = fonts(for: role)
+        let chineseHeight = pair.chinese.ascender - pair.chinese.descender + pair.chinese.leading
+        let englishHeight = pair.english.ascender - pair.english.descender + pair.english.leading
+        return max(chineseHeight, englishHeight)
+    }
+
+    func minimumDescender(for role: CandidateTextRole) -> CGFloat {
+        let pair = fonts(for: role)
+        return min(pair.chinese.descender, pair.english.descender)
+    }
+}
+
 struct CandidateWindowTheme: Equatable, Sendable {
     let reduceTransparency: Bool
     let increaseContrast: Bool
+    let density: CandidateLayoutDensity
     let cornerRadius: CGFloat
+    let highlightCornerRadius: CGFloat
     let horizontalPadding: CGFloat
     let verticalPadding: CGFloat
     let candidateHeight: CGFloat
+    let preeditHeight: CGFloat
     let candidateSpacing: CGFloat
     let candidateHorizontalPadding: CGFloat
+    let shortcutWidth: CGFloat
     let minimumCandidateWidth: CGFloat
     let maximumCandidateWidth: CGFloat
     let minimumPanelWidth: CGFloat
@@ -33,41 +207,129 @@ struct CandidateWindowTheme: Equatable, Sendable {
     let primaryFontSize: CGFloat
     let commentFontSize: CGFloat
     let shortcutFontSize: CGFloat
+    let chineseFontName: String
+    let englishFontName: String
     let animationDuration: TimeInterval
 
-    /// Width reserved for the index digit and the gap that follows it.
+    /// Base width reserved for the index digit and the gap that follows it.
     static let shortcutWidth: CGFloat = 10
     static let shortcutGap: CGFloat = 5
     static let commentGap: CGFloat = 6
     static let highlightCornerRadius: CGFloat = 5
 
+    var typography: CandidateWindowTypography {
+        CandidateWindowTypography(
+            chineseFontName: chineseFontName,
+            englishFontName: englishFontName,
+            primaryFontSize: primaryFontSize,
+            commentFontSize: commentFontSize,
+            shortcutFontSize: shortcutFontSize
+        )
+    }
+
     static func system(
-        environment: CandidateAccessibilityEnvironment
+        environment: CandidateAccessibilityEnvironment,
+        settings: FengYuSettingsSnapshot = .defaults
     ) -> CandidateWindowTheme {
-        CandidateWindowTheme(
+        let configuredRadius = CGFloat(
+            FengYuSettingsSnapshot.clampedCornerRadius(settings.candidateCornerRadius)
+        )
+        let cornerRadius = environment.increaseContrast
+            ? max(configuredRadius - 2, 0)
+            : configuredRadius
+        let highlightCornerRadius = min(max(cornerRadius - 3, 0), 8)
+        let padding = CGFloat(FengYuSettingsSnapshot.clampedPadding(settings.candidatePadding))
+
+        let baseCandidateHeight: CGFloat
+        let candidateSpacing: CGFloat
+        let candidateHorizontalPadding: CGFloat
+        let minimumCandidateWidth: CGFloat
+        let minimumPanelWidth: CGFloat
+        let primaryFontSize: CGFloat
+        let commentFontSize: CGFloat
+        let shortcutFontSize: CGFloat
+        let verticalAllowance: CGFloat
+
+        switch settings.candidateLayoutDensity {
+        case .compact:
+            baseCandidateHeight = 24
+            candidateSpacing = 1
+            candidateHorizontalPadding = 6
+            minimumCandidateWidth = 44
+            minimumPanelWidth = 140
+            primaryFontSize = 15
+            commentFontSize = 11
+            shortcutFontSize = 11
+            verticalAllowance = 4
+        case .standard:
+            baseCandidateHeight = 30
+            candidateSpacing = 2
+            candidateHorizontalPadding = 8
+            minimumCandidateWidth = 52
+            minimumPanelWidth = 160
+            primaryFontSize = 16
+            commentFontSize = 12
+            shortcutFontSize = 12
+            verticalAllowance = 6
+        case .relaxed:
+            baseCandidateHeight = 34
+            candidateSpacing = 4
+            candidateHorizontalPadding = 11
+            minimumCandidateWidth = 58
+            minimumPanelWidth = 176
+            primaryFontSize = 16
+            commentFontSize = 12
+            shortcutFontSize = 12
+            verticalAllowance = 8
+        }
+
+        let chineseFontName = FengYuSettingsSnapshot.normalizedFontName(settings.chineseFontName)
+        let englishFontName = FengYuSettingsSnapshot.normalizedFontName(settings.englishFontName)
+        let typography = CandidateWindowTypography(
+            chineseFontName: chineseFontName,
+            englishFontName: englishFontName,
+            primaryFontSize: primaryFontSize,
+            commentFontSize: commentFontSize,
+            shortcutFontSize: shortcutFontSize
+        )
+
+        let primaryLineHeight = ceil(typography.maximumLineHeight(for: .primary))
+        let candidateHeight = max(baseCandidateHeight, primaryLineHeight + verticalAllowance)
+        let preeditLineHeight = ceil(typography.maximumLineHeight(for: .preedit))
+        let preeditHeight = max(preeditLineHeight + 6, 20)
+        let measuredShortcutWidth = ceil(typography.measure("8", role: .shortcut(highlighted: true)).width)
+        let shortcutWidth = max(Self.shortcutWidth, measuredShortcutWidth)
+
+        return CandidateWindowTheme(
             reduceTransparency: environment.reduceTransparency,
             increaseContrast: environment.increaseContrast,
-            cornerRadius: environment.increaseContrast ? 6 : 8,
-            horizontalPadding: 4,
-            verticalPadding: 4,
-            candidateHeight: 30,
-            candidateSpacing: 2,
-            candidateHorizontalPadding: 8,
-            minimumCandidateWidth: 52,
+            density: settings.candidateLayoutDensity,
+            cornerRadius: cornerRadius,
+            highlightCornerRadius: highlightCornerRadius,
+            horizontalPadding: padding,
+            verticalPadding: padding,
+            candidateHeight: candidateHeight,
+            preeditHeight: preeditHeight,
+            candidateSpacing: candidateSpacing,
+            candidateHorizontalPadding: candidateHorizontalPadding,
+            shortcutWidth: shortcutWidth,
+            minimumCandidateWidth: minimumCandidateWidth,
             maximumCandidateWidth: 220,
-            minimumPanelWidth: 160,
+            minimumPanelWidth: minimumPanelWidth,
             maximumPanelWidth: 760,
             maximumVerticalPanelWidth: 420,
             pageIndicatorWidth: 64,
-            primaryFontSize: 16,
-            commentFontSize: 12,
-            shortcutFontSize: 12,
+            primaryFontSize: primaryFontSize,
+            commentFontSize: commentFontSize,
+            shortcutFontSize: shortcutFontSize,
+            chineseFontName: chineseFontName,
+            englishFontName: englishFontName,
             animationDuration: environment.reduceMotion ? 0 : 0.08
         )
     }
 
     var contentChromeWidth: CGFloat {
-        candidateHorizontalPadding * 2 + Self.shortcutWidth + Self.shortcutGap
+        candidateHorizontalPadding * 2 + shortcutWidth + Self.shortcutGap
     }
 
     /// The system material only tints the panel; this near-opaque surface keeps

@@ -15,6 +15,10 @@ enum M3SmokeTest {
             print("shiftedPunctuation=passed")
             try verifyPunctuationRules(root: temporaryRoot)
             print("punctuationRules=passed")
+            try verifyPassThroughDigitHostText(root: temporaryRoot)
+            print("passThroughDigitHostText=passed")
+            try verifyAutoPairAndCaretRewind(root: temporaryRoot)
+            print("autoPairAndCaretRewind=passed")
             try verifyShortcutMapping()
             print("shortcutMapping=passed")
             try verifyModifierMapping()
@@ -134,6 +138,98 @@ enum M3SmokeTest {
             try commit("_") == nil, try commit("$") == "￥", try commit("[") == "【"
         else {
             throw InputEngineError.smokeAssertion("Per-key punctuation options were not applied.")
+        }
+    }
+
+    private static func verifyPassThroughDigitHostText(root: URL) throws {
+        let session = try makeSession(
+            root: root.appendingPathComponent("host-digits", isDirectory: true)
+        )
+        let digit3 = MappedKey(keyCode: 0x33, modifierMask: 0)
+        guard !session.process(keyCode: digit3.keyCode, modifierMask: digit3.modifierMask) else {
+            throw InputEngineError.smokeAssertion("Idle digit should pass through to host app.")
+        }
+        WindWhisperInputController.notePassThroughKey(digit3, in: session)
+        guard session.process(keyCode: 0x2E), try session.readSnapshot().commitText == "." else {
+            throw InputEngineError.smokeAssertion("Period after pass-through digit did not commit half-width '.'.")
+        }
+
+        // Simulate host-inserted digit (e.g. from external paste/app) via noteHostText directly.
+        session.noteHostText("12")
+        guard session.process(keyCode: 0x3A, modifierMask: KeyMapper.ModifierMask.shift),
+            try session.readSnapshot().commitText == ":"
+        else {
+            throw InputEngineError.smokeAssertion("Colon after host digit did not commit half-width ':'.")
+        }
+
+        // Non-digit navigation pass-through clears digit context so next '.' becomes '。'.
+        session.noteHostText("9")
+        WindWhisperInputController.notePassThroughKey(MappedKey(keyCode: 0xFF51, modifierMask: 0), in: session)
+        guard session.process(keyCode: 0x2E), try session.readSnapshot().commitText == "。" else {
+            throw InputEngineError.smokeAssertion("Navigation pass-through did not clear digit context.")
+        }
+    }
+
+    private static func verifyAutoPairAndCaretRewind(root: URL) throws {
+        let session = try makeSession(
+            root: root.appendingPathComponent("auto-pair", isDirectory: true)
+        )
+        // Default OFF: double quote commits single opening quote with 0 rewind.
+        guard session.option("auto_pair_punct") == false,
+            session.process(keyCode: 0x22, modifierMask: KeyMapper.ModifierMask.shift)
+        else {
+            throw InputEngineError.smokeAssertion("Default auto_pair_punct state or quote handling failed.")
+        }
+        let defaultSnapshot = try session.readSnapshot()
+        guard defaultSnapshot.commitText == "\u{201C}", defaultSnapshot.commitCursorBack == 0 else {
+            throw InputEngineError.smokeAssertion("Auto-pair unexpectedly activated when disabled.")
+        }
+
+        // Turn ON auto_pair_punct and test IMK client caret rewind.
+        guard session.setOption("auto_pair_punct", enabled: true) else {
+            throw InputEngineError.smokeAssertion("Could not enable auto_pair_punct option.")
+        }
+        let client = M3InputClientDouble()
+        var hasMarkedText = false
+        guard session.process(keyCode: 0x22, modifierMask: KeyMapper.ModifierMask.shift) else {
+            throw InputEngineError.smokeAssertion("Double quote was not consumed with auto_pair_punct ON.")
+        }
+        let pairedSnapshot = try session.readSnapshot()
+        guard pairedSnapshot.commitText == "“”", pairedSnapshot.commitCursorBack == 1 else {
+            throw InputEngineError.smokeAssertion("Paired quote snapshot did not request 1 UTF-16 caret rewind.")
+        }
+        hasMarkedText = ClientUpdater.apply(pairedSnapshot, to: client, hadMarkedText: hasMarkedText)
+        guard client.committedText == "“”", client.selectedRange() == NSRange(location: 1, length: 0) else {
+            throw InputEngineError.smokeAssertion("ClientUpdater did not rewind IMK caret between paired quotes.")
+        }
+
+        // Typing inside the paired quotes should insert between “ and ”.
+        client.insertText("风语", replacementRange: NSRange(location: NSNotFound, length: NSNotFound))
+        guard client.committedText == "“风语”" else {
+            throw InputEngineError.smokeAssertion("Text inserted after caret rewind did not land inside paired quotes.")
+        }
+
+        // Verify safe fallback when host client reports NSNotFound or underflow selectedRange.
+        let terminalLikeClient = M3InputClientDouble()
+        terminalLikeClient.selectedRangeOverride = NSRange(location: NSNotFound, length: 0)
+        guard session.process(keyCode: 0x28, modifierMask: KeyMapper.ModifierMask.shift) else {
+            throw InputEngineError.smokeAssertion("Left parenthesis was not consumed with auto_pair_punct ON.")
+        }
+        let parenSnapshot = try session.readSnapshot()
+        guard parenSnapshot.commitText == "（）", parenSnapshot.commitCursorBack == 1 else {
+            throw InputEngineError.smokeAssertion("Paired parentheses snapshot was incorrect.")
+        }
+        _ = ClientUpdater.apply(parenSnapshot, to: terminalLikeClient, hadMarkedText: false)
+        guard terminalLikeClient.committedText == "（）", terminalLikeClient.setMarkedTextCallCount == 0 else {
+            throw InputEngineError.smokeAssertion("ClientUpdater did not safely skip rewind when selectedRange is NSNotFound.")
+        }
+
+        let zeroRangeClient = M3InputClientDouble()
+        zeroRangeClient.selectedRangeOverride = NSRange(location: 0, length: 0)
+        guard !ClientUpdater.rewindCaret(by: 1, committedText: "（）", in: zeroRangeClient),
+            zeroRangeClient.setMarkedTextCallCount == 0
+        else {
+            throw InputEngineError.smokeAssertion("ClientUpdater did not guard against caret underflow.")
         }
     }
 
@@ -468,20 +564,43 @@ enum M3SmokeTest {
 final class M3InputClientDouble: NSObject, IMKTextInput {
     private(set) var committedText = ""
     private(set) var markedText = ""
+    private(set) var caretLocation = 0
+    private(set) var setMarkedTextCallCount = 0
+    var selectedRangeOverride: NSRange?
+    var bundleIdentifierValue = "com.shendongchun.inputmethod.windwhisper.m3-smoke"
     var lineHeightRectangle = NSRect.zero
     var firstRectResult = NSRect.zero
 
     func insertText(_ string: Any!, replacementRange: NSRange) {
-        committedText.append(text(from: string))
+        let insertion = text(from: string)
+        let utf16 = committedText.utf16
+        let clampedLocation = min(max(caretLocation, 0), utf16.count)
+        let insertionIndex = utf16.index(utf16.startIndex, offsetBy: clampedLocation)
+        let prefix = String(committedText[..<insertionIndex])
+        let suffix = String(committedText[insertionIndex...])
+        committedText = prefix + insertion + suffix
+        caretLocation = clampedLocation + insertion.utf16.count
         markedText = ""
     }
 
     func setMarkedText(_ string: Any!, selectionRange: NSRange, replacementRange: NSRange) {
-        markedText = text(from: string)
+        setMarkedTextCallCount += 1
+        let value = text(from: string)
+        markedText = value
+        if value.isEmpty,
+            replacementRange.location != NSNotFound,
+            replacementRange.length == 0,
+            replacementRange.location <= committedText.utf16.count
+        {
+            caretLocation = replacementRange.location
+        }
     }
 
     func selectedRange() -> NSRange {
-        NSRange(location: committedText.utf16.count, length: 0)
+        if let selectedRangeOverride {
+            return selectedRangeOverride
+        }
+        return NSRange(location: caretLocation, length: 0)
     }
 
     func markedRange() -> NSRange {
@@ -529,7 +648,7 @@ final class M3InputClientDouble: NSObject, IMKTextInput {
     }
 
     func bundleIdentifier() -> String! {
-        "com.shendongchun.inputmethod.windwhisper.m3-smoke"
+        bundleIdentifierValue
     }
 
     func windowLevel() -> CGWindowLevel {

@@ -30,6 +30,7 @@ enum M7SmokeTest {
             print("compositionPreservation=passed")
             print("simplifiedTraditionalConversion=passed")
             print("horizontalVerticalLayout=passed")
+            print("appInputModeRulesAndMemory=passed")
             print("settingsMenu=passed")
             print("settingsMenuCommandRouting=passed")
             print("sanitizedDiagnostics=passed")
@@ -78,19 +79,33 @@ enum M7SmokeTest {
             $0.schema = .fullPinyin
             $0.usesFullWidth = true
             $0.usesASCIIPunctuation = true
+            $0.autoPairPunctuation = true
             $0.punctuationConversions = [.angle, .yuan]
             $0.usesSimplifiedChinese = false
+            $0.rememberAppInputMode = false
             $0.candidateOrientation = .vertical
             $0.colorScheme = .dark
+            $0.candidateLayoutDensity = .compact
+            $0.candidateCornerRadius = 12
+            $0.candidatePadding = 8
+            $0.chineseFontName = "Songti SC"
+            $0.englishFontName = "Menlo"
         }
         let expected = FengYuSettingsSnapshot(
             schema: .fullPinyin,
             usesFullWidth: true,
             usesASCIIPunctuation: true,
+            autoPairPunctuation: true,
             punctuationConversions: [.angle, .yuan],
             usesSimplifiedChinese: false,
+            rememberAppInputMode: false,
             candidateOrientation: .vertical,
-            colorScheme: .dark
+            colorScheme: .dark,
+            candidateLayoutDensity: .compact,
+            candidateCornerRadius: 12,
+            candidatePadding: 8,
+            chineseFontName: "Songti SC",
+            englishFontName: "Menlo"
         )
         guard FengYuSettingsStore(defaults: defaults).snapshot == expected,
             changeCount.value == 1
@@ -101,11 +116,17 @@ enum M7SmokeTest {
         defaults.set("removed_schema", forKey: "settings.schema.v2")
         defaults.set("diagonal", forKey: "settings.candidateOrientation.v1")
         defaults.set("neon", forKey: "settings.colorScheme.v1")
+        defaults.set("ultra", forKey: "settings.candidateLayoutDensity.v1")
+        defaults.set(99, forKey: "settings.candidateCornerRadius.v1")
+        defaults.set(-10, forKey: "settings.candidatePadding.v1")
         let repaired = FengYuSettingsStore(defaults: defaults).snapshot
         guard
             repaired.schema == FengYuSettingsSnapshot.defaults.schema,
             repaired.candidateOrientation == FengYuSettingsSnapshot.defaults.candidateOrientation,
-            repaired.colorScheme == FengYuSettingsSnapshot.defaults.colorScheme
+            repaired.colorScheme == FengYuSettingsSnapshot.defaults.colorScheme,
+            repaired.candidateLayoutDensity == FengYuSettingsSnapshot.defaults.candidateLayoutDensity,
+            repaired.candidateCornerRadius == FengYuSettingsSnapshot.cornerRadiusRange.upperBound,
+            repaired.candidatePadding == FengYuSettingsSnapshot.paddingRange.lowerBound
         else {
             throw InputEngineError.smokeAssertion("invalid preferences did not fall back safely")
         }
@@ -113,6 +134,9 @@ enum M7SmokeTest {
             $0.schema = expected.schema
             $0.candidateOrientation = expected.candidateOrientation
             $0.colorScheme = expected.colorScheme
+            $0.candidateLayoutDensity = expected.candidateLayoutDensity
+            $0.candidateCornerRadius = expected.candidateCornerRadius
+            $0.candidatePadding = expected.candidatePadding
         }
 
         try verifyLayouts()
@@ -150,6 +174,7 @@ enum M7SmokeTest {
                 snapshot.status.schemaIdentifier == expected.schema.rawValue,
                 session.option("full_shape") == true,
                 session.option("ascii_punct") == true,
+                session.option("auto_pair_punct") == true,
                 session.option("punct_yuan") == true,
                 session.option("punct_bracket") == false,
                 session.option("simplification") == false,
@@ -177,6 +202,7 @@ enum M7SmokeTest {
         try expected.apply(to: composingSession)
 
         try verifySimplifiedTraditionalConversion(service: service)
+        try verifyAppInputModeRulesAndMemory(root: root)
 
         store.reset()
         guard store.snapshot == .defaults, changeCount.value == 3 else {
@@ -286,10 +312,146 @@ enum M7SmokeTest {
         }
     }
 
+    private static func verifyAppInputModeRulesAndMemory(root: URL) throws {
+        let rulesURL = root.appendingPathComponent("app_rules.tsv")
+        let rulesStore = AppInputModeRulesStore(fileURL: rulesURL)
+        let coordinator = AppInputModeCoordinator(store: rulesStore)
+
+        let builtInEnglish = [
+            "com.microsoft.VSCode",
+            "com.microsoft.VSCodeInsiders",
+            "com.todesktop.230313mzl4w4u92",
+            "com.apple.dt.Xcode",
+            "com.apple.Terminal",
+            "com.googlecode.iterm2",
+            "dev.warp.Warp-Stable",
+            "com.mitchellh.ghostty",
+            "org.alacritty",
+            "net.kovidgoyal.kitty",
+        ]
+        for bundleID in builtInEnglish {
+            guard coordinator.effectiveRule(for: bundleID) == .english else {
+                throw InputEngineError.smokeAssertion("built-in English rule missing for \(bundleID)")
+            }
+        }
+        let builtInChinese = [
+            "com.tencent.xinWeChat",
+            "com.electron.lark",
+            "com.bytedance.lark",
+            "com.alibaba.DingTalkMac",
+            "com.tencent.qq",
+            "com.apple.Notes",
+        ]
+        for bundleID in builtInChinese {
+            guard coordinator.effectiveRule(for: bundleID) == .chinese else {
+                throw InputEngineError.smokeAssertion("built-in Chinese rule missing for \(bundleID)")
+            }
+        }
+
+        // Remember-per-app ON: first visit uses rule, manual toggle is remembered, switch restores it.
+        let firstVSCode = coordinator.resolveActivation(
+            bundleIdentifier: "com.microsoft.VSCode",
+            currentSessionASCIIMode: false,
+            rememberLastMode: true
+        )
+        guard firstVSCode.targetASCIIMode, firstVSCode.shouldUpdateSession,
+            firstVSCode.indicatorState == .english
+        else {
+            throw InputEngineError.smokeAssertion("first VS Code activation did not switch to English")
+        }
+
+        // Clicking another VS Code window already in English should not flash indicator again.
+        let secondVSCode = coordinator.resolveActivation(
+            bundleIdentifier: "com.microsoft.VSCode",
+            currentSessionASCIIMode: true,
+            rememberLastMode: true
+        )
+        guard secondVSCode.targetASCIIMode, !secondVSCode.shouldUpdateSession,
+            secondVSCode.indicatorState == nil
+        else {
+            throw InputEngineError.smokeAssertion("same-mode activation unexpectedly triggered indicator")
+        }
+
+        // Switch to WeChat (whose session is Chinese): global transition English -> Chinese shows 中.
+        let weChat = coordinator.resolveActivation(
+            bundleIdentifier: "com.tencent.xinWeChat",
+            currentSessionASCIIMode: false,
+            rememberLastMode: true
+        )
+        guard !weChat.targetASCIIMode, !weChat.shouldUpdateSession,
+            weChat.indicatorState == .chinese
+        else {
+            throw InputEngineError.smokeAssertion("switching from English app to WeChat did not signal Chinese")
+        }
+
+        // Manually toggle VS Code to Chinese, then switch away and back -> restores Chinese!
+        coordinator.recordModeChange(
+            bundleIdentifier: "com.microsoft.VSCode",
+            isASCIIMode: false,
+            rememberLastMode: true
+        )
+        _ = coordinator.resolveActivation(
+            bundleIdentifier: "com.apple.Terminal",
+            currentSessionASCIIMode: false,
+            rememberLastMode: true
+        )
+        let returnedVSCode = coordinator.resolveActivation(
+            bundleIdentifier: "com.microsoft.VSCode",
+            currentSessionASCIIMode: true,
+            rememberLastMode: true
+        )
+        guard !returnedVSCode.targetASCIIMode, returnedVSCode.shouldUpdateSession,
+            returnedVSCode.indicatorState == .chinese
+        else {
+            throw InputEngineError.smokeAssertion("rememberAppInputMode=true did not restore last mode for VS Code")
+        }
+
+        // Remember-per-app OFF: ignores memory and applies configured rule (.english for VS Code).
+        let ruleOnlyVSCode = coordinator.resolveActivation(
+            bundleIdentifier: "com.microsoft.VSCode",
+            currentSessionASCIIMode: false,
+            rememberLastMode: false
+        )
+        guard ruleOnlyVSCode.targetASCIIMode, ruleOnlyVSCode.shouldUpdateSession,
+            ruleOnlyVSCode.indicatorState == .english
+        else {
+            throw InputEngineError.smokeAssertion("rememberAppInputMode=false did not apply app rule")
+        }
+
+        // Custom user overrides persisted in app_rules.tsv: add custom app, override & clear built-in.
+        try coordinator.setRule(.chinese, for: "com.apple.Safari", displayName: "Safari")
+        try coordinator.setRule(.chinese, for: "com.apple.Terminal")
+        try coordinator.setRule(.none, for: "com.microsoft.VSCode")
+
+        let reloadedCoordinator = AppInputModeCoordinator(store: rulesStore)
+        guard reloadedCoordinator.effectiveRule(for: "com.apple.Safari") == .chinese,
+            reloadedCoordinator.effectiveRule(for: "com.apple.Terminal") == .chinese,
+            reloadedCoordinator.effectiveRule(for: "com.microsoft.VSCode") == nil
+        else {
+            throw InputEngineError.smokeAssertion("app_rules.tsv overrides were not persisted and reloaded")
+        }
+
+        try reloadedCoordinator.resetUserRules()
+        guard reloadedCoordinator.effectiveRule(for: "com.microsoft.VSCode") == .english,
+            reloadedCoordinator.effectiveRule(for: "com.apple.Safari") == nil
+        else {
+            throw InputEngineError.smokeAssertion("resetUserRules did not restore built-in defaults")
+        }
+    }
+
     @MainActor
     private static func verifyMenu(store: FengYuSettingsStore) throws {
         _ = NSApplication.shared
-        let controller = FengYuSettingsMenuController(store: store)
+        let tempCoordinator = AppInputModeCoordinator(store: nil)
+        _ = tempCoordinator.resolveActivation(
+            bundleIdentifier: "com.microsoft.VSCode",
+            currentSessionASCIIMode: false,
+            rememberLastMode: false
+        )
+        let controller = FengYuSettingsMenuController(
+            store: store,
+            appModeCoordinator: tempCoordinator
+        )
         controller.menuNeedsUpdate(controller.menu)
         let titles = controller.menu.items.map(\.title)
         let commandItems = controller.menu.items.filter { $0.action != nil }
@@ -327,9 +489,16 @@ enum M7SmokeTest {
             titles.contains("输入方案"),
             titles.contains("全角字符"),
             titles.contains("英文标点"),
+            titles.contains("成对符号自动补全"),
             titles.contains("简体中文"),
+            titles.contains("按应用记忆上次中英状态"),
+            titles.contains("当前应用默认中文"),
+            titles.contains("当前应用默认英文"),
+            titles.contains("清除当前应用规则"),
             titles.contains("候选排列"),
             titles.contains("候选主题"),
+            titles.contains("外观与排版设置…"),
+            titles.contains("管理应用切换规则…"),
             titles.contains("管理自定义词组…"),
             !titles.contains("刷新配置"),
             titles.contains("打开用户目录"),

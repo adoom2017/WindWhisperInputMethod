@@ -20,10 +20,17 @@ enum FengYuDiagnostics {
         selectedSchema=\(settings.schema.rawValue)
         fullWidth=\(settings.usesFullWidth)
         asciiPunctuation=\(settings.usesASCIIPunctuation)
+        autoPairPunctuation=\(settings.autoPairPunctuation)
         punctuationConversions=\(settings.punctuationConversions.map(\.rawValue).sorted().joined(separator: ","))
         simplifiedChinese=\(settings.usesSimplifiedChinese)
+        rememberAppInputMode=\(settings.rememberAppInputMode)
         candidateOrientation=\(settings.candidateOrientation.rawValue)
         colorScheme=\(settings.colorScheme.rawValue)
+        candidateLayoutDensity=\(settings.candidateLayoutDensity.rawValue)
+        candidateCornerRadius=\(settings.candidateCornerRadius)
+        candidatePadding=\(settings.candidatePadding)
+        customChineseFontConfigured=\(!settings.chineseFontName.isEmpty)
+        customEnglishFontConfigured=\(!settings.englishFontName.isEmpty)
         userDataDirectory=\(runtime.userDataDirectoryExists ? "present" : "missing")
         logDirectory=\(runtime.logDirectoryExists ? "present" : "missing")
         startupErrorPresent=\(runtime.lastError != nil)
@@ -47,11 +54,17 @@ final class FengYuSettingsMenuController: NSObject, NSMenuDelegate, @unchecked S
 
     let menu = NSMenu(title: "风语")
     private let store: FengYuSettingsStore
+    private let appModeCoordinator: AppInputModeCoordinator
     private var isApplyingCustomWords = false
     private var customWordsEditor: CustomWordsEditorWindowController?
+    private var preferencesWindow: FengYuPreferencesWindowController?
 
-    init(store: FengYuSettingsStore = .shared) {
+    init(
+        store: FengYuSettingsStore = .shared,
+        appModeCoordinator: AppInputModeCoordinator = .shared
+    ) {
         self.store = store
+        self.appModeCoordinator = appModeCoordinator
         super.init()
         menu.autoenablesItems = false
         menu.delegate = self
@@ -93,6 +106,12 @@ final class FengYuSettingsMenuController: NSObject, NSMenuDelegate, @unchecked S
             state: settings.usesASCIIPunctuation
         ))
 
+        menu.addItem(actionItem(
+            title: "成对符号自动补全",
+            action: #selector(WindWhisperInputController.fengYuToggleAutoPairPunctuationCommand(_:)),
+            state: settings.autoPairPunctuation
+        ))
+
         let punctuationHeading = NSMenuItem(title: "中文标点", action: nil, keyEquivalent: "")
         punctuationHeading.isEnabled = false
         menu.addItem(punctuationHeading)
@@ -114,6 +133,43 @@ final class FengYuSettingsMenuController: NSObject, NSMenuDelegate, @unchecked S
         menu.addItem(simplified)
 
         menu.addItem(.separator())
+        menu.addItem(actionItem(
+            title: "按应用记忆上次中英状态",
+            action: #selector(WindWhisperInputController.fengYuToggleRememberAppInputModeCommand(_:)),
+            state: settings.rememberAppInputMode
+        ))
+        if let activeBundleID = appModeCoordinator.activeAppBundleIdentifier {
+            let appLabel = appModeCoordinator.activeAppDisplayName ?? activeBundleID
+            let activeRule = appModeCoordinator.effectiveRule(for: activeBundleID)
+            let appHeading = NSMenuItem(title: "当前应用：\(appLabel)", action: nil, keyEquivalent: "")
+            appHeading.isEnabled = false
+            menu.addItem(appHeading)
+
+            let chineseRuleItem = actionItem(
+                title: "当前应用默认中文",
+                action: #selector(WindWhisperInputController.fengYuSetCurrentAppChineseRuleCommand(_:)),
+                state: activeRule == .chinese
+            )
+            chineseRuleItem.indentationLevel = 1
+            menu.addItem(chineseRuleItem)
+
+            let englishRuleItem = actionItem(
+                title: "当前应用默认英文",
+                action: #selector(WindWhisperInputController.fengYuSetCurrentAppEnglishRuleCommand(_:)),
+                state: activeRule == .english
+            )
+            englishRuleItem.indentationLevel = 1
+            menu.addItem(englishRuleItem)
+
+            let clearRuleItem = actionItem(
+                title: "清除当前应用规则",
+                action: #selector(WindWhisperInputController.fengYuClearCurrentAppRuleCommand(_:))
+            )
+            clearRuleItem.indentationLevel = 1
+            menu.addItem(clearRuleItem)
+        }
+
+        menu.addItem(.separator())
         addSelectionGroup(
             title: "候选排列",
             values: CandidateOrientation.allCases,
@@ -132,6 +188,14 @@ final class FengYuSettingsMenuController: NSObject, NSMenuDelegate, @unchecked S
         )
 
         menu.addItem(.separator())
+        menu.addItem(actionItem(
+            title: "外观与排版设置…",
+            action: #selector(WindWhisperInputController.fengYuOpenAppearancePreferencesCommand(_:))
+        ))
+        menu.addItem(actionItem(
+            title: "管理应用切换规则…",
+            action: #selector(WindWhisperInputController.fengYuOpenAppRulesPreferencesCommand(_:))
+        ))
         menu.addItem(actionItem(
             title: "管理自定义词组…",
             action: #selector(WindWhisperInputController.fengYuManageCustomWordsCommand(_:))
@@ -230,6 +294,68 @@ final class FengYuSettingsMenuController: NSObject, NSMenuDelegate, @unchecked S
     func toggleASCIIPunctuation() {
         store.update { $0.usesASCIIPunctuation.toggle() }
         rebuildMenu()
+    }
+
+    func toggleAutoPairPunctuation() {
+        store.update { $0.autoPairPunctuation.toggle() }
+        rebuildMenu()
+    }
+
+    func toggleRememberAppInputMode() {
+        store.update { $0.rememberAppInputMode.toggle() }
+        rebuildMenu()
+    }
+
+    func setCurrentAppRule(
+        _ action: AppInputModeRuleAction,
+        fallbackBundleIdentifier: String? = nil
+    ) {
+        let candidateBundleID = fallbackBundleIdentifier ?? appModeCoordinator.activeAppBundleIdentifier
+        guard let bundleID = candidateBundleID?.trimmingCharacters(in: .whitespacesAndNewlines),
+            !bundleID.isEmpty
+        else {
+            return
+        }
+        do {
+            try appModeCoordinator.setRule(action, for: bundleID)
+            rebuildMenu()
+        } catch {
+            showMessage(
+                title: "无法保存应用切换规则",
+                message: "请确认用户目录可写后重试。\n\n\(error.localizedDescription)",
+                style: .warning
+            )
+        }
+    }
+
+    func openPreferences(tab: FengYuPreferencesTab) {
+        DispatchQueue.main.async { [weak self] in
+            self?.presentPreferencesWindow(tab: tab)
+        }
+    }
+
+    @MainActor
+    private func presentPreferencesWindow(tab: FengYuPreferencesTab) {
+        if let preferencesWindow, preferencesWindow.window?.isVisible == true {
+            preferencesWindow.selectTab(tab)
+            NSApp.activate(ignoringOtherApps: true)
+            preferencesWindow.window?.makeKeyAndOrderFront(nil)
+            return
+        }
+
+        let controller = FengYuPreferencesWindowController(
+            initialTab: tab,
+            settingsStore: store,
+            appModeCoordinator: appModeCoordinator
+        )
+        controller.onWindowClosed = { [weak self, weak controller] in
+            guard self?.preferencesWindow === controller else { return }
+            self?.preferencesWindow = nil
+        }
+        preferencesWindow = controller
+        NSApp.activate(ignoringOtherApps: true)
+        controller.showWindow(nil)
+        controller.window?.makeKeyAndOrderFront(nil)
     }
 
     func togglePunctuationConversion(_ conversion: PunctuationConversion) {

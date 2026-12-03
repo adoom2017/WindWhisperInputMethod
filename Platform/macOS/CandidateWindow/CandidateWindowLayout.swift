@@ -4,6 +4,7 @@ struct CandidateWindowLayout: Equatable {
     let orientation: CandidateOrientation
     let showsPagination: Bool
     let size: NSSize
+    let preeditFrame: NSRect
     let candidateFrames: [NSRect]
     let pageFrame: NSRect
     let previousPageFrame: NSRect
@@ -64,14 +65,12 @@ enum CandidateHorizontalLayout {
         model: CandidateWindowModel,
         theme: CandidateWindowTheme
     ) -> CandidateWindowLayout {
-        let primaryFont = NSFont.systemFont(ofSize: theme.primaryFontSize)
-        let commentFont = NSFont.systemFont(ofSize: theme.commentFontSize)
+        let typography = theme.typography
         let contentChromeWidth = theme.contentChromeWidth
         var minimumWidths = [CGFloat]()
         let desiredWidths = model.entries.map { entry in
-            let textWidth = (entry.text as NSString).size(withAttributes: [.font: primaryFont]).width
-            let commentWidth = ((entry.comment ?? "") as NSString)
-                .size(withAttributes: [.font: commentFont]).width
+            let textWidth = typography.measure(entry.text, role: .primary).width
+            let commentWidth = entry.comment.map { typography.measure($0, role: .comment).width } ?? 0
             let commentGap: CGFloat = commentWidth > 0 ? CandidateWindowTheme.commentGap : 0
             minimumWidths.append(
                 min(
@@ -81,8 +80,7 @@ enum CandidateHorizontalLayout {
             )
             return min(
                 max(
-                    contentChromeWidth + textWidth
-                        + commentGap + commentWidth,
+                    contentChromeWidth + textWidth + commentGap + commentWidth,
                     theme.minimumCandidateWidth
                 ),
                 theme.maximumCandidateWidth
@@ -99,12 +97,36 @@ enum CandidateHorizontalLayout {
             availableWidth: maximumItemsWidth
         )
         let itemsWidth = itemWidths.reduce(0, +)
-        let naturalPanelWidth = fixedWidth + itemsWidth
+        let preeditWidth: CGFloat
+        if let preedit = model.preedit, !preedit.isEmpty {
+            preeditWidth = typography.measure(preedit, role: .preedit).width
+                + theme.candidateHorizontalPadding * 2
+                + theme.horizontalPadding * 2
+        } else {
+            preeditWidth = 0
+        }
+        let naturalPanelWidth = max(fixedWidth + itemsWidth, preeditWidth)
         let panelWidth = min(
             max(naturalPanelWidth, theme.minimumPanelWidth),
             theme.maximumPanelWidth
         )
-        let panelHeight = theme.verticalPadding * 2 + theme.candidateHeight
+
+        let hasPreedit = !(model.preedit?.isEmpty ?? true)
+        let preeditFrame: NSRect
+        let candidateRowY: CGFloat
+        if hasPreedit {
+            preeditFrame = NSRect(
+                x: theme.horizontalPadding,
+                y: theme.verticalPadding,
+                width: max(panelWidth - theme.horizontalPadding * 2, 0),
+                height: theme.preeditHeight
+            )
+            candidateRowY = preeditFrame.maxY + theme.candidateSpacing
+        } else {
+            preeditFrame = .zero
+            candidateRowY = theme.verticalPadding
+        }
+        let panelHeight = candidateRowY + theme.candidateHeight + theme.verticalPadding
 
         var candidateFrames = [NSRect]()
         var x = theme.horizontalPadding
@@ -112,7 +134,7 @@ enum CandidateHorizontalLayout {
             candidateFrames.append(
                 NSRect(
                     x: x,
-                    y: theme.verticalPadding,
+                    y: candidateRowY,
                     width: width,
                     height: theme.candidateHeight
                 )
@@ -126,7 +148,7 @@ enum CandidateHorizontalLayout {
         if model.showsPagination {
             pageFrame = NSRect(
                 x: panelWidth - theme.horizontalPadding - theme.pageIndicatorWidth,
-                y: theme.verticalPadding,
+                y: candidateRowY,
                 width: theme.pageIndicatorWidth,
                 height: theme.candidateHeight
             )
@@ -146,7 +168,7 @@ enum CandidateHorizontalLayout {
         } else {
             pageFrame = NSRect(
                 x: panelWidth - theme.horizontalPadding,
-                y: theme.verticalPadding,
+                y: candidateRowY,
                 width: 0,
                 height: theme.candidateHeight
             )
@@ -158,6 +180,7 @@ enum CandidateHorizontalLayout {
             orientation: .horizontal,
             showsPagination: model.showsPagination,
             size: NSSize(width: ceil(panelWidth), height: ceil(panelHeight)),
+            preeditFrame: preeditFrame,
             candidateFrames: candidateFrames,
             pageFrame: pageFrame,
             previousPageFrame: previousPageFrame,
@@ -171,35 +194,57 @@ enum CandidateVerticalLayout {
         model: CandidateWindowModel,
         theme: CandidateWindowTheme
     ) -> CandidateWindowLayout {
-        let primaryFont = NSFont.systemFont(ofSize: theme.primaryFontSize)
-        let commentFont = NSFont.systemFont(ofSize: theme.commentFontSize)
+        let typography = theme.typography
         let contentChromeWidth = theme.contentChromeWidth
-        let desiredContentWidth = model.entries.map { entry in
-            let textWidth = (entry.text as NSString).size(withAttributes: [.font: primaryFont]).width
-            let commentWidth = ((entry.comment ?? "") as NSString)
-                .size(withAttributes: [.font: commentFont]).width
-            return contentChromeWidth + textWidth + (commentWidth > 0 ? CandidateWindowTheme.commentGap : 0) + commentWidth
+        let desiredEntryWidth = model.entries.map { entry in
+            let textWidth = typography.measure(entry.text, role: .primary).width
+            let commentWidth = entry.comment.map { typography.measure($0, role: .comment).width } ?? 0
+            return contentChromeWidth + textWidth
+                + (commentWidth > 0 ? CandidateWindowTheme.commentGap : 0) + commentWidth
         }.max() ?? 0
+        let desiredPreeditWidth: CGFloat
+        if let preedit = model.preedit, !preedit.isEmpty {
+            desiredPreeditWidth = typography.measure(preedit, role: .preedit).width
+                + theme.candidateHorizontalPadding * 2
+        } else {
+            desiredPreeditWidth = 0
+        }
+        let desiredContentWidth = max(desiredEntryWidth, desiredPreeditWidth)
         let panelWidth = min(
             max(desiredContentWidth + theme.horizontalPadding * 2, theme.minimumPanelWidth),
             theme.maximumVerticalPanelWidth
         )
+        let rowWidth = max(panelWidth - theme.horizontalPadding * 2, 0)
+
+        let hasPreedit = !(model.preedit?.isEmpty ?? true)
+        let preeditFrame: NSRect
+        let rowsTop: CGFloat
+        if hasPreedit {
+            preeditFrame = NSRect(
+                x: theme.horizontalPadding,
+                y: theme.verticalPadding,
+                width: rowWidth,
+                height: theme.preeditHeight
+            )
+            rowsTop = preeditFrame.maxY + theme.candidateSpacing
+        } else {
+            preeditFrame = .zero
+            rowsTop = theme.verticalPadding
+        }
+
         let rowCount = CGFloat(model.entries.count)
         let rowGaps = theme.candidateSpacing * CGFloat(max(model.entries.count - 1, 0))
         let rowsHeight = rowCount * theme.candidateHeight + rowGaps
-        let pageTop = theme.verticalPadding + rowsHeight + theme.candidateSpacing
+        let pageTop = rowsTop + rowsHeight + theme.candidateSpacing
         let paginationHeight = model.showsPagination
             ? theme.candidateSpacing + theme.candidateHeight
             : 0
-        let panelHeight = theme.verticalPadding + rowsHeight
-            + paginationHeight + theme.verticalPadding
-        let rowWidth = panelWidth - theme.horizontalPadding * 2
+        let panelHeight = rowsTop + rowsHeight + paginationHeight + theme.verticalPadding
 
         let candidateFrames = model.entries.indices.map { index in
             NSRect(
                 x: theme.horizontalPadding,
-                y: theme.verticalPadding
-                    + CGFloat(index) * (theme.candidateHeight + theme.candidateSpacing),
+                y: rowsTop + CGFloat(index) * (theme.candidateHeight + theme.candidateSpacing),
                 width: rowWidth,
                 height: theme.candidateHeight
             )
@@ -238,6 +283,7 @@ enum CandidateVerticalLayout {
             orientation: .vertical,
             showsPagination: model.showsPagination,
             size: NSSize(width: ceil(panelWidth), height: ceil(panelHeight)),
+            preeditFrame: preeditFrame,
             candidateFrames: candidateFrames,
             pageFrame: pageFrame,
             previousPageFrame: previousPageFrame,

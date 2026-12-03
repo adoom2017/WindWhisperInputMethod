@@ -17,8 +17,9 @@ struct CandidateWindowModel: Equatable, Sendable {
     let isLastPage: Bool
     let highlightedIndex: Int
     let entries: [CandidateWindowEntry]
+    let preedit: String?
 
-    init(menu: MenuSnapshot) {
+    init(menu: MenuSnapshot, preedit: String? = nil) {
         pageNumber = max(menu.pageNumber, 0)
         isLastPage = menu.isLastPage
         highlightedIndex = menu.candidates.indices.contains(menu.highlightedIndex)
@@ -32,6 +33,8 @@ struct CandidateWindowModel: Equatable, Sendable {
                 comment: candidate.comment
             )
         }
+        let trimmedPreedit = preedit?.trimmingCharacters(in: .newlines)
+        self.preedit = (trimmedPreedit?.isEmpty == false) ? trimmedPreedit : nil
     }
 
     var pageLabel: String {
@@ -125,7 +128,7 @@ final class CandidateWindowCoordinator {
         }
 
         let settings = FengYuSettingsStore.shared.snapshot
-        let theme = CandidateWindowTheme.system(environment: .current)
+        let theme = CandidateWindowTheme.system(environment: .current, settings: settings)
         apply(colorScheme: settings.colorScheme)
         apply(theme: theme)
         candidateView.update(
@@ -309,6 +312,9 @@ final class CandidateListView: NSView {
         border.lineWidth = theme.panelBorderWidth
         border.stroke()
 
+        if let preedit = model.preedit, !currentLayout.preeditFrame.isEmpty {
+            drawPreedit(preedit, in: currentLayout.preeditFrame)
+        }
         for (index, entry) in model.entries.enumerated()
             where currentLayout.candidateFrames.indices.contains(index)
         {
@@ -360,32 +366,67 @@ final class CandidateListView: NSView {
         }
     }
 
+    private func drawPreedit(_ preedit: String, in frame: NSRect) {
+        let paragraph = NSMutableParagraphStyle()
+        paragraph.lineBreakMode = .byTruncatingHead
+        let attributed = theme.typography.attributedString(
+            for: preedit,
+            role: .preedit,
+            color: FengYuPalette.textSecondary,
+            paragraphStyle: paragraph
+        )
+        let textHeight = ceil(attributed.size().height)
+        let contentX = frame.minX + theme.candidateHorizontalPadding
+        let contentWidth = max(frame.width - theme.candidateHorizontalPadding * 2, 0)
+        guard contentWidth > 0 else {
+            return
+        }
+        let textRect = NSRect(
+            x: contentX,
+            y: round(frame.midY - textHeight / 2),
+            width: contentWidth,
+            height: textHeight
+        )
+        attributed.draw(
+            with: textRect,
+            options: [.truncatesLastVisibleLine, .usesLineFragmentOrigin]
+        )
+
+        theme.panelBorderColor.setFill()
+        NSRect(
+            x: contentX,
+            y: frame.maxY - 0.5,
+            width: contentWidth,
+            height: 0.5
+        ).fill()
+    }
+
     private func draw(entry: CandidateWindowEntry, index: Int, in frame: NSRect) {
         let isHighlighted = index == model.highlightedIndex
         if isHighlighted {
             theme.highlightColor.setFill()
             NSBezierPath(
                 roundedRect: frame,
-                xRadius: CandidateWindowTheme.highlightCornerRadius,
-                yRadius: CandidateWindowTheme.highlightCornerRadius
+                xRadius: theme.highlightCornerRadius,
+                yRadius: theme.highlightCornerRadius
             ).fill()
         }
 
+        let typography = theme.typography
         let primaryColor = isHighlighted ? FengYuPalette.highlightText : FengYuPalette.textPrimary
-        let shortcutAttributes: [NSAttributedString.Key: Any] = [
-            .font: NSFont.monospacedDigitSystemFont(
-                ofSize: theme.shortcutFontSize,
-                weight: isHighlighted ? .semibold : .regular
-            ),
-            .foregroundColor: isHighlighted ? FengYuPalette.accent : FengYuPalette.textTertiary,
-        ]
+        let shortcutColor = isHighlighted ? FengYuPalette.accent : FengYuPalette.textTertiary
+        let shortcutAttributed = typography.attributedString(
+            for: entry.shortcut,
+            role: .shortcut(highlighted: isHighlighted),
+            color: shortcutColor
+        )
         let shortcutRect = NSRect(
             x: frame.minX + theme.candidateHorizontalPadding,
             y: frame.minY,
-            width: CandidateWindowTheme.shortcutWidth,
+            width: theme.shortcutWidth,
             height: frame.height
         )
-        drawCentered(entry.shortcut, in: shortcutRect, attributes: shortcutAttributes)
+        drawCentered(shortcutAttributed, in: shortcutRect)
 
         let contentX = shortcutRect.maxX + CandidateWindowTheme.shortcutGap
         let contentWidth = max(frame.maxX - theme.candidateHorizontalPadding - contentX, 0)
@@ -395,19 +436,23 @@ final class CandidateListView: NSView {
 
         let paragraph = NSMutableParagraphStyle()
         paragraph.lineBreakMode = .byTruncatingTail
-        let textAttributes: [NSAttributedString.Key: Any] = [
-            .font: NSFont.systemFont(ofSize: theme.primaryFontSize),
-            .foregroundColor: primaryColor,
-            .paragraphStyle: paragraph,
-        ]
-        let commentAttributes: [NSAttributedString.Key: Any] = [
-            .font: NSFont.systemFont(ofSize: theme.commentFontSize),
-            .foregroundColor: FengYuPalette.textSecondary,
-            .paragraphStyle: paragraph,
-        ]
-        let textNaturalWidth = (entry.text as NSString).size(withAttributes: textAttributes).width
+        let textAttributed = typography.attributedString(
+            for: entry.text,
+            role: .primary,
+            color: primaryColor,
+            paragraphStyle: paragraph
+        )
         let comment = entry.comment ?? ""
-        let commentNaturalWidth = (comment as NSString).size(withAttributes: commentAttributes).width
+        let commentAttributed = typography.attributedString(
+            for: comment,
+            role: .comment,
+            color: FengYuPalette.textSecondary,
+            paragraphStyle: paragraph
+        )
+        let textSize = textAttributed.size()
+        let textNaturalWidth = textSize.width
+        let commentSize = comment.isEmpty ? .zero : commentAttributed.size()
+        let commentNaturalWidth = commentSize.width
         let commentGap: CGFloat = comment.isEmpty ? 0 : CandidateWindowTheme.commentGap
 
         // The candidate text keeps priority; the comment follows it directly and
@@ -422,35 +467,33 @@ final class CandidateListView: NSView {
         if commentWidth > 0 {
             commentWidth = min(commentNaturalWidth, max(contentWidth - textWidth - commentGap, 0))
         }
-        let textHeight = ceil((entry.text as NSString).size(withAttributes: textAttributes).height)
+        let textHeight = ceil(textSize.height)
         let textRect = NSRect(
             x: contentX,
             y: round(frame.midY - textHeight / 2),
             width: textWidth,
             height: textHeight
         )
-        (entry.text as NSString).draw(
+        textAttributed.draw(
             with: textRect,
-            options: [.truncatesLastVisibleLine, .usesLineFragmentOrigin],
-            attributes: textAttributes
+            options: [.truncatesLastVisibleLine, .usesLineFragmentOrigin]
         )
 
         if commentWidth > 0 {
             // Align the comment's baseline with the candidate text so the two sizes read as one line.
-            let primaryFont = NSFont.systemFont(ofSize: theme.primaryFontSize)
-            let commentFont = NSFont.systemFont(ofSize: theme.commentFontSize)
-            let commentHeight = ceil((comment as NSString).size(withAttributes: commentAttributes).height)
-            let baseline = textRect.maxY + primaryFont.descender
+            let primaryDescender = typography.minimumDescender(for: .primary)
+            let commentDescender = typography.minimumDescender(for: .comment)
+            let commentHeight = ceil(commentSize.height)
+            let baseline = textRect.maxY + primaryDescender
             let commentRect = NSRect(
                 x: textRect.maxX + commentGap,
-                y: round(baseline - commentHeight - commentFont.descender),
+                y: round(baseline - commentHeight - commentDescender),
                 width: commentWidth,
                 height: commentHeight
             )
-            (comment as NSString).draw(
+            commentAttributed.draw(
                 with: commentRect,
-                options: [.truncatesLastVisibleLine, .usesLineFragmentOrigin],
-                attributes: commentAttributes
+                options: [.truncatesLastVisibleLine, .usesLineFragmentOrigin]
             )
         }
     }
@@ -488,34 +531,33 @@ final class CandidateListView: NSView {
             ]
         }
         drawCentered(
-            "‹",
-            in: layout.previousPageFrame,
-            attributes: controlAttributes(model.pageNumber > 0 ? enabledColor : disabledColor)
+            NSAttributedString(
+                string: "‹",
+                attributes: controlAttributes(model.pageNumber > 0 ? enabledColor : disabledColor)
+            ),
+            in: layout.previousPageFrame
         )
         drawCentered(
-            model.pageLabel,
-            in: layout.pageFrame,
-            attributes: [
-                .font: NSFont.monospacedDigitSystemFont(ofSize: theme.commentFontSize, weight: .regular),
-                .foregroundColor: FengYuPalette.textSecondary,
-            ]
+            theme.typography.attributedString(
+                for: model.pageLabel,
+                role: .pageLabel,
+                color: FengYuPalette.textSecondary
+            ),
+            in: layout.pageFrame
         )
         drawCentered(
-            "›",
-            in: layout.nextPageFrame,
-            attributes: controlAttributes(!model.isLastPage ? enabledColor : disabledColor)
+            NSAttributedString(
+                string: "›",
+                attributes: controlAttributes(!model.isLastPage ? enabledColor : disabledColor)
+            ),
+            in: layout.nextPageFrame
         )
     }
 
-    private func drawCentered(
-        _ string: String,
-        in rect: NSRect,
-        attributes: [NSAttributedString.Key: Any]
-    ) {
-        let size = (string as NSString).size(withAttributes: attributes)
-        (string as NSString).draw(
-            at: NSPoint(x: rect.midX - size.width / 2, y: rect.midY - size.height / 2),
-            withAttributes: attributes
+    private func drawCentered(_ string: NSAttributedString, in rect: NSRect) {
+        let size = string.size()
+        string.draw(
+            at: NSPoint(x: rect.midX - size.width / 2, y: rect.midY - size.height / 2)
         )
     }
 }

@@ -40,6 +40,20 @@ enum CandidateColorScheme: String, CaseIterable, Sendable {
     }
 }
 
+enum CandidateLayoutDensity: String, CaseIterable, Sendable {
+    case compact
+    case standard
+    case relaxed
+
+    var displayName: String {
+        switch self {
+        case .compact: "紧凑"
+        case .standard: "标准"
+        case .relaxed: "宽松"
+        }
+    }
+}
+
 /// Chinese-mode punctuation that can be individually switched between its
 /// Chinese form and the plain ASCII key.
 enum PunctuationConversion: String, CaseIterable, Sendable {
@@ -69,13 +83,23 @@ enum PunctuationConversion: String, CaseIterable, Sendable {
 }
 
 struct FengYuSettingsSnapshot: Equatable, Sendable {
+    static let cornerRadiusRange = 0...16
+    static let paddingRange = 0...12
+
     var schema: FengYuSchema
     var usesFullWidth: Bool
     var usesASCIIPunctuation = false
+    var autoPairPunctuation = false
     var punctuationConversions = PunctuationConversion.defaults
     var usesSimplifiedChinese: Bool
+    var rememberAppInputMode = true
     var candidateOrientation: CandidateOrientation
     var colorScheme: CandidateColorScheme
+    var candidateLayoutDensity: CandidateLayoutDensity = .standard
+    var candidateCornerRadius: Int = 8
+    var candidatePadding: Int = 4
+    var chineseFontName: String = ""
+    var englishFontName: String = ""
 
     static let defaults = FengYuSettingsSnapshot(
         schema: .flypy,
@@ -84,6 +108,18 @@ struct FengYuSettingsSnapshot: Equatable, Sendable {
         candidateOrientation: .horizontal,
         colorScheme: .system
     )
+
+    static func clampedCornerRadius(_ value: Int) -> Int {
+        min(max(value, cornerRadiusRange.lowerBound), cornerRadiusRange.upperBound)
+    }
+
+    static func clampedPadding(_ value: Int) -> Int {
+        min(max(value, paddingRange.lowerBound), paddingRange.upperBound)
+    }
+
+    static func normalizedFontName(_ value: String) -> String {
+        value.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
 
     func apply(to session: InputSession) throws {
         guard session.selectSchema(identifier: schema.rawValue) else {
@@ -95,6 +131,7 @@ struct FengYuSettingsSnapshot: Equatable, Sendable {
         let optionsApplied = [
             session.setOption("full_shape", enabled: usesFullWidth),
             session.setOption("ascii_punct", enabled: usesASCIIPunctuation),
+            session.setOption("auto_pair_punct", enabled: autoPairPunctuation),
             session.setOption("simplification", enabled: usesSimplifiedChinese),
             session.setOption("zh_trad", enabled: !usesSimplifiedChinese),
             session.setOption("zh_simp", enabled: usesSimplifiedChinese),
@@ -125,10 +162,34 @@ final class FengYuSettingsStore: @unchecked Sendable {
         static let schema = "settings.schema.v2"
         static let fullWidth = "settings.fullWidth.v1"
         static let asciiPunctuation = "settings.asciiPunctuation.v1"
+        static let autoPairPunctuation = "settings.autoPairPunctuation.v1"
         static let punctuationConversions = "settings.punctuationConversions.v1"
         static let simplified = "settings.simplified.v1"
+        static let rememberAppInputMode = "settings.rememberAppInputMode.v1"
         static let orientation = "settings.candidateOrientation.v1"
         static let colorScheme = "settings.colorScheme.v1"
+        static let layoutDensity = "settings.candidateLayoutDensity.v1"
+        static let cornerRadius = "settings.candidateCornerRadius.v1"
+        static let padding = "settings.candidatePadding.v1"
+        static let chineseFontName = "settings.chineseFontName.v1"
+        static let englishFontName = "settings.englishFontName.v1"
+
+        static let allKeys = [
+            schema,
+            fullWidth,
+            asciiPunctuation,
+            autoPairPunctuation,
+            punctuationConversions,
+            simplified,
+            rememberAppInputMode,
+            orientation,
+            colorScheme,
+            layoutDensity,
+            cornerRadius,
+            padding,
+            chineseFontName,
+            englishFontName,
+        ]
     }
 
     private let lock = NSLock()
@@ -147,16 +208,7 @@ final class FengYuSettingsStore: @unchecked Sendable {
     }
 
     private func migrateLegacyValues(from legacyDefaults: [UserDefaults]) {
-        let keys = [
-            Key.schema,
-            Key.fullWidth,
-            Key.asciiPunctuation,
-            Key.punctuationConversions,
-            Key.simplified,
-            Key.orientation,
-            Key.colorScheme,
-        ]
-        for key in keys where defaults.object(forKey: key) == nil {
+        for key in Key.allKeys where defaults.object(forKey: key) == nil {
             guard let value = legacyDefaults.lazy.compactMap({ $0.object(forKey: key) }).first else {
                 continue
             }
@@ -166,21 +218,7 @@ final class FengYuSettingsStore: @unchecked Sendable {
 
     var snapshot: FengYuSettingsSnapshot {
         lock.fengYuWithLock {
-            FengYuSettingsSnapshot(
-                schema: enumValue(FengYuSchema.self, forKey: Key.schema)
-                    ?? FengYuSettingsSnapshot.defaults.schema,
-                usesFullWidth: boolValue(forKey: Key.fullWidth)
-                    ?? FengYuSettingsSnapshot.defaults.usesFullWidth,
-                usesASCIIPunctuation: boolValue(forKey: Key.asciiPunctuation)
-                    ?? FengYuSettingsSnapshot.defaults.usesASCIIPunctuation,
-                punctuationConversions: punctuationConversions(),
-                usesSimplifiedChinese: boolValue(forKey: Key.simplified)
-                    ?? FengYuSettingsSnapshot.defaults.usesSimplifiedChinese,
-                candidateOrientation: enumValue(CandidateOrientation.self, forKey: Key.orientation)
-                    ?? FengYuSettingsSnapshot.defaults.candidateOrientation,
-                colorScheme: enumValue(CandidateColorScheme.self, forKey: Key.colorScheme)
-                    ?? FengYuSettingsSnapshot.defaults.colorScheme
-            )
+            unlockedSnapshot()
         }
     }
 
@@ -189,6 +227,18 @@ final class FengYuSettingsStore: @unchecked Sendable {
             let oldValue = unlockedSnapshot()
             var newValue = oldValue
             transform(&newValue)
+            newValue.candidateCornerRadius = FengYuSettingsSnapshot.clampedCornerRadius(
+                newValue.candidateCornerRadius
+            )
+            newValue.candidatePadding = FengYuSettingsSnapshot.clampedPadding(
+                newValue.candidatePadding
+            )
+            newValue.chineseFontName = FengYuSettingsSnapshot.normalizedFontName(
+                newValue.chineseFontName
+            )
+            newValue.englishFontName = FengYuSettingsSnapshot.normalizedFontName(
+                newValue.englishFontName
+            )
             guard newValue != oldValue else {
                 return false
             }
@@ -203,16 +253,7 @@ final class FengYuSettingsStore: @unchecked Sendable {
     func reset() {
         let changed = lock.fengYuWithLock {
             let wasDefault = unlockedSnapshot() == .defaults
-            [
-                Key.schema,
-                Key.fullWidth,
-                Key.asciiPunctuation,
-                Key.punctuationConversions,
-                Key.simplified,
-                Key.orientation,
-                Key.colorScheme,
-            ]
-                .forEach(defaults.removeObject(forKey:))
+            Key.allKeys.forEach(defaults.removeObject(forKey:))
             return !wasDefault
         }
         if changed {
@@ -228,13 +269,33 @@ final class FengYuSettingsStore: @unchecked Sendable {
                 ?? FengYuSettingsSnapshot.defaults.usesFullWidth,
             usesASCIIPunctuation: boolValue(forKey: Key.asciiPunctuation)
                 ?? FengYuSettingsSnapshot.defaults.usesASCIIPunctuation,
+            autoPairPunctuation: boolValue(forKey: Key.autoPairPunctuation)
+                ?? FengYuSettingsSnapshot.defaults.autoPairPunctuation,
             punctuationConversions: punctuationConversions(),
             usesSimplifiedChinese: boolValue(forKey: Key.simplified)
                 ?? FengYuSettingsSnapshot.defaults.usesSimplifiedChinese,
+            rememberAppInputMode: boolValue(forKey: Key.rememberAppInputMode)
+                ?? FengYuSettingsSnapshot.defaults.rememberAppInputMode,
             candidateOrientation: enumValue(CandidateOrientation.self, forKey: Key.orientation)
                 ?? FengYuSettingsSnapshot.defaults.candidateOrientation,
             colorScheme: enumValue(CandidateColorScheme.self, forKey: Key.colorScheme)
-                ?? FengYuSettingsSnapshot.defaults.colorScheme
+                ?? FengYuSettingsSnapshot.defaults.colorScheme,
+            candidateLayoutDensity: enumValue(CandidateLayoutDensity.self, forKey: Key.layoutDensity)
+                ?? FengYuSettingsSnapshot.defaults.candidateLayoutDensity,
+            candidateCornerRadius: intValue(forKey: Key.cornerRadius)
+                .map(FengYuSettingsSnapshot.clampedCornerRadius)
+                ?? FengYuSettingsSnapshot.defaults.candidateCornerRadius,
+            candidatePadding: intValue(forKey: Key.padding)
+                .map(FengYuSettingsSnapshot.clampedPadding)
+                ?? FengYuSettingsSnapshot.defaults.candidatePadding,
+            chineseFontName: FengYuSettingsSnapshot.normalizedFontName(
+                defaults.string(forKey: Key.chineseFontName)
+                    ?? FengYuSettingsSnapshot.defaults.chineseFontName
+            ),
+            englishFontName: FengYuSettingsSnapshot.normalizedFontName(
+                defaults.string(forKey: Key.englishFontName)
+                    ?? FengYuSettingsSnapshot.defaults.englishFontName
+            )
         )
     }
 
@@ -242,13 +303,49 @@ final class FengYuSettingsStore: @unchecked Sendable {
         defaults.set(snapshot.schema.rawValue, forKey: Key.schema)
         defaults.set(snapshot.usesFullWidth, forKey: Key.fullWidth)
         defaults.set(snapshot.usesASCIIPunctuation, forKey: Key.asciiPunctuation)
+        defaults.set(snapshot.autoPairPunctuation, forKey: Key.autoPairPunctuation)
         defaults.set(
             snapshot.punctuationConversions.map(\.rawValue).sorted(),
             forKey: Key.punctuationConversions
         )
         defaults.set(snapshot.usesSimplifiedChinese, forKey: Key.simplified)
+        defaults.set(snapshot.rememberAppInputMode, forKey: Key.rememberAppInputMode)
         defaults.set(snapshot.candidateOrientation.rawValue, forKey: Key.orientation)
         defaults.set(snapshot.colorScheme.rawValue, forKey: Key.colorScheme)
+        defaults.set(snapshot.candidateLayoutDensity.rawValue, forKey: Key.layoutDensity)
+        defaults.set(
+            FengYuSettingsSnapshot.clampedCornerRadius(snapshot.candidateCornerRadius),
+            forKey: Key.cornerRadius
+        )
+        defaults.set(
+            FengYuSettingsSnapshot.clampedPadding(snapshot.candidatePadding),
+            forKey: Key.padding
+        )
+        defaults.set(
+            FengYuSettingsSnapshot.normalizedFontName(snapshot.chineseFontName),
+            forKey: Key.chineseFontName
+        )
+        defaults.set(
+            FengYuSettingsSnapshot.normalizedFontName(snapshot.englishFontName),
+            forKey: Key.englishFontName
+        )
+    }
+
+    private func intValue(forKey key: String) -> Int? {
+        guard let raw = defaults.object(forKey: key) else {
+            return nil
+        }
+        if let number = raw as? NSNumber {
+            // Avoid treating booleans as integers if preferences are corrupted.
+            if CFGetTypeID(number) == CFBooleanGetTypeID() {
+                return nil
+            }
+            return number.intValue
+        }
+        if let string = raw as? String {
+            return Int(string)
+        }
+        return nil
     }
 
     private func enumValue<Value: RawRepresentable>(
