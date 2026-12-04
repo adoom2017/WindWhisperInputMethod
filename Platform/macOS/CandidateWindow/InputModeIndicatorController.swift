@@ -32,17 +32,18 @@ enum InputModeIndicatorTransition {
     }
 }
 
+@MainActor
 final class InputModeIndicatorCoordinator {
-    static let panelSize = NSSize(width: 48, height: 48)
-    static let displayDuration: TimeInterval = 0.8
-    static let revealDuration: TimeInterval = 0.1
-    static let fadeDuration: TimeInterval = 0.12
-    static let cornerRadius: CGFloat = 8
+    nonisolated static let panelSize = NSSize(width: 48, height: 48)
+    nonisolated static let displayDuration: TimeInterval = 0.8
+    nonisolated static let revealDuration: TimeInterval = 0.1
+    nonisolated static let fadeDuration: TimeInterval = 0.12
+    nonisolated static let cornerRadius: CGFloat = 8
 
     private let panel: CandidatePanel
     private let materialView: NSView
     private let indicatorView: InputModeIndicatorView
-    private var pendingHide: DispatchWorkItem?
+    nonisolated(unsafe) private var pendingHide: DispatchWorkItem?
 
     init() {
         panel = CandidatePanel(
@@ -157,7 +158,9 @@ final class InputModeIndicatorCoordinator {
 
     private func scheduleHide() {
         let workItem = DispatchWorkItem { [weak self] in
-            self?.fadeOut()
+            MainActor.assumeIsolated {
+                self?.fadeOut()
+            }
         }
         pendingHide = workItem
         DispatchQueue.main.asyncAfter(deadline: .now() + Self.displayDuration, execute: workItem)
@@ -175,8 +178,10 @@ final class InputModeIndicatorCoordinator {
             context.timingFunction = CAMediaTimingFunction(name: .easeIn)
             panel.animator().alphaValue = 0
         } completionHandler: { [weak self] in
-            self?.panel.orderOut(nil)
-            self?.panel.alphaValue = 1
+            MainActor.assumeIsolated {
+                self?.panel.orderOut(nil)
+                self?.panel.alphaValue = 1
+            }
         }
     }
 

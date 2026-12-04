@@ -354,17 +354,17 @@ struct CandidateWindowTheme: Equatable, Sendable {
 /// Brand palette shared by the candidate window and the input mode indicator.
 /// Values mirror docs/DESIGN_SYSTEM.md.
 enum FengYuPalette {
-    nonisolated(unsafe) static let surface = dynamic(light: 0xFAFAF8, dark: 0x252629)
-    nonisolated(unsafe) static let surfaceTranslucent = dynamic(light: 0xFAFAF8, dark: 0x252629, alpha: 0.9)
-    nonisolated(unsafe) static let border = dynamic(light: 0xDEDED9, dark: 0x3A3C40)
-    nonisolated(unsafe) static let textPrimary = dynamic(light: 0x1F2023, dark: 0xECEDEF)
-    nonisolated(unsafe) static let textSecondary = dynamic(light: 0x6E7076, dark: 0x9A9DA3)
-    nonisolated(unsafe) static let textTertiary = dynamic(light: 0x85878D, dark: 0x7E8187)
-    nonisolated(unsafe) static let accent = dynamic(light: 0x2F6B8A, dark: 0x86B6CF)
-    nonisolated(unsafe) static let onAccent = dynamic(light: 0xFFFFFF, dark: 0x13232C)
-    nonisolated(unsafe) static let highlightFill = dynamic(light: 0xE4EDF1, dark: 0x33434D)
-    nonisolated(unsafe) static let highlightFillStrong = dynamic(light: 0xCCDDE6, dark: 0x3F5664)
-    nonisolated(unsafe) static let highlightText = dynamic(light: 0x163F55, dark: 0xE3EEF4)
+    static let surface = dynamic(light: 0xFAFAF8, dark: 0x252629)
+    static let surfaceTranslucent = dynamic(light: 0xFAFAF8, dark: 0x252629, alpha: 0.9)
+    static let border = dynamic(light: 0xDEDED9, dark: 0x3A3C40)
+    static let textPrimary = dynamic(light: 0x1F2023, dark: 0xECEDEF)
+    static let textSecondary = dynamic(light: 0x6E7076, dark: 0x9A9DA3)
+    static let textTertiary = dynamic(light: 0x85878D, dark: 0x7E8187)
+    static let accent = dynamic(light: 0x2F6B8A, dark: 0x86B6CF)
+    static let onAccent = dynamic(light: 0xFFFFFF, dark: 0x13232C)
+    static let highlightFill = dynamic(light: 0xE4EDF1, dark: 0x33434D)
+    static let highlightFillStrong = dynamic(light: 0xCCDDE6, dark: 0x3F5664)
+    static let highlightText = dynamic(light: 0x163F55, dark: 0xE3EEF4)
 
     private static func dynamic(light: UInt32, dark: UInt32, alpha: CGFloat = 1) -> NSColor {
         NSColor(name: nil) { appearance in

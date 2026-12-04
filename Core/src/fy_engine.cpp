@@ -445,7 +445,7 @@ std::vector<Entry> sentence_matches(const fy_session *session,
         if (!seen.emplace(path.text, true).second) continue;
         result.push_back({path.text, needle, {},
                           static_cast<int>(path.score * 1000.0),
-                          static_cast<int>(result.size()), kind});
+                          static_cast<int>(result.size()), kind, {}, false});
         if (result.size() >= 20) break;
     }
     return result;
@@ -640,7 +640,7 @@ fy_engine *fy_engine_create(const char *data, size_t length) {
                     }
                 }
             } else if (source == "essay") {
-                raw_essay.push_back({fields[0], fields[1], {}, weight, order, Entry::Kind::Pinyin});
+                raw_essay.push_back({fields[0], fields[1], {}, weight, order, Entry::Kind::Pinyin, {}, false});
             }
         }
         for (const Entry &essay : raw_essay) {
@@ -706,7 +706,10 @@ void fy_engine_destroy(fy_engine *engine) {
 }
 
 fy_session *fy_session_create(fy_engine *engine) {
-    return engine ? new fy_session{engine} : nullptr;
+    if (!engine) return nullptr;
+    auto *session = new fy_session();
+    session->engine = engine;
+    return session;
 }
 
 void fy_session_destroy(fy_session *session) {

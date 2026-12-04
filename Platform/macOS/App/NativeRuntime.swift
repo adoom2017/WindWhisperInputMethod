@@ -9,9 +9,9 @@ struct NativeRuntimeDiagnosticStatus: Sendable {
     let logDirectoryExists: Bool
 }
 
-private final class UserDataDirectoryWatcher {
+private final class UserDataDirectoryWatcher: @unchecked Sendable {
     private let queue = DispatchQueue(label: "com.windwhisper.userDataWatcher", qos: .utility)
-    private var fileDescriptor: Int32 = -1
+    private let lock = NSLock()
     private var source: DispatchSourceFileSystemObject?
     private var pendingReload: DispatchWorkItem?
     private let onChange: @Sendable () -> Void
@@ -20,7 +20,6 @@ private final class UserDataDirectoryWatcher {
         self.onChange = onChange
         let fd = open(directory.path, O_EVTONLY)
         guard fd >= 0 else { return }
-        self.fileDescriptor = fd
         let source = DispatchSource.makeFileSystemObjectSource(
             fileDescriptor: fd,
             eventMask: [.write, .rename, .extend],
@@ -32,40 +31,36 @@ private final class UserDataDirectoryWatcher {
         source.setCancelHandler { [fd] in
             close(fd)
         }
+        lock.lock()
         self.source = source
+        lock.unlock()
         source.resume()
     }
 
     deinit {
-        let pending = pendingReload
-        let src = source
-        pendingReload = nil
-        source = nil
-        fileDescriptor = -1
-        queue.async {
-            pending?.cancel()
-            src?.cancel()
-        }
+        stop()
     }
 
     func stop() {
+        lock.lock()
         let pending = pendingReload
         let src = source
         pendingReload = nil
         source = nil
-        fileDescriptor = -1
-        queue.async {
-            pending?.cancel()
-            src?.cancel()
-        }
+        lock.unlock()
+        pending?.cancel()
+        src?.cancel()
     }
 
     private func scheduleReload() {
-        pendingReload?.cancel()
         let work = DispatchWorkItem { [onChange] in
             onChange()
         }
+        lock.lock()
+        let previous = pendingReload
         pendingReload = work
+        lock.unlock()
+        previous?.cancel()
         queue.asyncAfter(deadline: .now() + .milliseconds(300), execute: work)
     }
 }

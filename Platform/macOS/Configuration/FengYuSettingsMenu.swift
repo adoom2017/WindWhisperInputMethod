@@ -49,7 +49,8 @@ enum FengYuDiagnostics {
     }
 }
 
-final class FengYuSettingsMenuController: NSObject, NSMenuDelegate, @unchecked Sendable {
+@MainActor
+final class FengYuSettingsMenuController: NSObject, NSMenuDelegate {
     static let shared = FengYuSettingsMenuController()
 
     let menu = NSMenu(title: "风语")
@@ -397,18 +398,21 @@ final class FengYuSettingsMenuController: NSObject, NSMenuDelegate, @unchecked S
                 errorMessage = error.localizedDescription
             }
             DispatchQueue.main.async {
-                self?.finishApplyingCustomWords(errorMessage: errorMessage)
+                MainActor.assumeIsolated {
+                    self?.finishApplyingCustomWords(errorMessage: errorMessage)
+                }
             }
         }
     }
 
     func manageCustomWords() {
         DispatchQueue.main.async { [weak self] in
-            self?.presentCustomWordsEditor()
+            MainActor.assumeIsolated {
+                self?.presentCustomWordsEditor()
+            }
         }
     }
 
-    @MainActor
     private func presentCustomWordsEditor() {
         if let customWordsEditor, customWordsEditor.window?.isVisible == true {
             NSApp.activate(ignoringOtherApps: true)

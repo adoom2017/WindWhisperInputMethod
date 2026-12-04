@@ -72,6 +72,7 @@ enum CandidatePanelConfiguration {
 
 final class CandidatePanel: NSPanel {}
 
+@MainActor
 final class CandidateWindowCoordinator {
     private let panel: CandidatePanel
     private let materialView: NSView

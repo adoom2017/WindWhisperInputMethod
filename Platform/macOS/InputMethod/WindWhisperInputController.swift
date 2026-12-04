@@ -15,10 +15,10 @@ final class WindWhisperInputController: IMKInputController, @unchecked Sendable 
     private var didLogSessionError = false
     private var settingsObservers = [NSObjectProtocol]()
     private let candidateWindowUpdateGate = CandidateWindowUpdateGate()
-    private lazy var candidateWindow = CandidateWindowCoordinator { [weak self] action in
+    @MainActor private lazy var candidateWindow = CandidateWindowCoordinator { [weak self] action in
         self?.handleCandidateWindowAction(action)
     }
-    private lazy var inputModeIndicator = InputModeIndicatorCoordinator()
+    @MainActor private lazy var inputModeIndicator = InputModeIndicatorCoordinator()
 
     override init!(server: IMKServer!, delegate: Any!, client inputClient: Any!) {
         self.inputClient = inputClient as? IMKTextInput
@@ -39,12 +39,17 @@ final class WindWhisperInputController: IMKInputController, @unchecked Sendable 
     }
 
     override func menu() -> NSMenu! {
-        let controller = FengYuSettingsMenuController.shared
-        controller.menuNeedsUpdate(controller.menu)
-        bindMenuTargets(in: controller.menu)
-        return controller.menu
+        nonisolated(unsafe) var result: NSMenu?
+        MainActor.assumeIsolated {
+            let controller = FengYuSettingsMenuController.shared
+            controller.menuNeedsUpdate(controller.menu)
+            bindMenuTargets(in: controller.menu)
+            result = controller.menu
+        }
+        return result
     }
 
+    @MainActor
     private func bindMenuTargets(in menu: NSMenu) {
         for item in menu.items {
             if let submenu = item.submenu {
@@ -68,73 +73,79 @@ final class WindWhisperInputController: IMKInputController, @unchecked Sendable 
         }
         logger.notice("Received input menu command: \(NSStringFromSelector(selector), privacy: .public)")
 
-        switch selector {
-        case #selector(fengYuSelectFlypySchemaCommand(_:)):
-            FengYuSettingsMenuController.shared.selectSchema(.flypy)
-        case #selector(fengYuSelectFlypyPhoneticSchemaCommand(_:)):
-            FengYuSettingsMenuController.shared.selectSchema(.flypyPhonetic)
-        case #selector(fengYuSelectFullPinyinSchemaCommand(_:)):
-            FengYuSettingsMenuController.shared.selectSchema(.fullPinyin)
-        case #selector(fengYuToggleFullWidthCommand(_:)):
-            FengYuSettingsMenuController.shared.toggleFullWidth()
-        case #selector(fengYuToggleASCIIPunctuationCommand(_:)):
-            FengYuSettingsMenuController.shared.toggleASCIIPunctuation()
-        case #selector(fengYuToggleAutoPairPunctuationCommand(_:)):
-            FengYuSettingsMenuController.shared.toggleAutoPairPunctuation()
-        case #selector(fengYuToggleBracketPunctuationCommand(_:)):
-            FengYuSettingsMenuController.shared.togglePunctuationConversion(.bracket)
-        case #selector(fengYuToggleAnglePunctuationCommand(_:)):
-            FengYuSettingsMenuController.shared.togglePunctuationConversion(.angle)
-        case #selector(fengYuToggleBackslashPunctuationCommand(_:)):
-            FengYuSettingsMenuController.shared.togglePunctuationConversion(.backslash)
-        case #selector(fengYuToggleCaretPunctuationCommand(_:)):
-            FengYuSettingsMenuController.shared.togglePunctuationConversion(.caret)
-        case #selector(fengYuToggleUnderscorePunctuationCommand(_:)):
-            FengYuSettingsMenuController.shared.togglePunctuationConversion(.underscore)
-        case #selector(fengYuToggleYuanPunctuationCommand(_:)):
-            FengYuSettingsMenuController.shared.togglePunctuationConversion(.yuan)
-        case #selector(fengYuToggleSimplifiedChineseCommand(_:)):
-            FengYuSettingsMenuController.shared.toggleSimplifiedChinese()
-        case #selector(fengYuToggleRememberAppInputModeCommand(_:)):
-            FengYuSettingsMenuController.shared.toggleRememberAppInputMode()
-        case #selector(fengYuSetCurrentAppChineseRuleCommand(_:)):
-            FengYuSettingsMenuController.shared.setCurrentAppRule(
-                .chinese,
-                fallbackBundleIdentifier: inputClient?.bundleIdentifier()
-            )
-        case #selector(fengYuSetCurrentAppEnglishRuleCommand(_:)):
-            FengYuSettingsMenuController.shared.setCurrentAppRule(
-                .english,
-                fallbackBundleIdentifier: inputClient?.bundleIdentifier()
-            )
-        case #selector(fengYuClearCurrentAppRuleCommand(_:)):
-            FengYuSettingsMenuController.shared.setCurrentAppRule(
-                .none,
-                fallbackBundleIdentifier: inputClient?.bundleIdentifier()
-            )
-        case #selector(fengYuSelectHorizontalOrientationCommand(_:)):
-            FengYuSettingsMenuController.shared.selectOrientation(.horizontal)
-        case #selector(fengYuSelectVerticalOrientationCommand(_:)):
-            FengYuSettingsMenuController.shared.selectOrientation(.vertical)
-        case #selector(fengYuSelectSystemColorSchemeCommand(_:)):
-            FengYuSettingsMenuController.shared.selectColorScheme(.system)
-        case #selector(fengYuSelectLightColorSchemeCommand(_:)):
-            FengYuSettingsMenuController.shared.selectColorScheme(.light)
-        case #selector(fengYuSelectDarkColorSchemeCommand(_:)):
-            FengYuSettingsMenuController.shared.selectColorScheme(.dark)
-        case #selector(fengYuOpenAppearancePreferencesCommand(_:)):
-            FengYuSettingsMenuController.shared.openPreferences(tab: .appearance)
-        case #selector(fengYuOpenAppRulesPreferencesCommand(_:)):
-            FengYuSettingsMenuController.shared.openPreferences(tab: .appRules)
-        case #selector(fengYuManageCustomWordsCommand(_:)):
-            FengYuSettingsMenuController.shared.manageCustomWords()
-        case #selector(fengYuOpenUserDirectoryCommand(_:)):
-            FengYuSettingsMenuController.shared.openUserDirectory()
-        case #selector(fengYuShowDiagnosticsCommand(_:)):
-            FengYuSettingsMenuController.shared.showDiagnostics()
-        case #selector(fengYuResetSettingsCommand(_:)):
-            FengYuSettingsMenuController.shared.resetSettings()
-        default:
+        let handled = MainActor.assumeIsolated {
+            switch selector {
+            case #selector(fengYuSelectFlypySchemaCommand(_:)):
+                FengYuSettingsMenuController.shared.selectSchema(.flypy)
+            case #selector(fengYuSelectFlypyPhoneticSchemaCommand(_:)):
+                FengYuSettingsMenuController.shared.selectSchema(.flypyPhonetic)
+            case #selector(fengYuSelectFullPinyinSchemaCommand(_:)):
+                FengYuSettingsMenuController.shared.selectSchema(.fullPinyin)
+            case #selector(fengYuToggleFullWidthCommand(_:)):
+                FengYuSettingsMenuController.shared.toggleFullWidth()
+            case #selector(fengYuToggleASCIIPunctuationCommand(_:)):
+                FengYuSettingsMenuController.shared.toggleASCIIPunctuation()
+            case #selector(fengYuToggleAutoPairPunctuationCommand(_:)):
+                FengYuSettingsMenuController.shared.toggleAutoPairPunctuation()
+            case #selector(fengYuToggleBracketPunctuationCommand(_:)):
+                FengYuSettingsMenuController.shared.togglePunctuationConversion(.bracket)
+            case #selector(fengYuToggleAnglePunctuationCommand(_:)):
+                FengYuSettingsMenuController.shared.togglePunctuationConversion(.angle)
+            case #selector(fengYuToggleBackslashPunctuationCommand(_:)):
+                FengYuSettingsMenuController.shared.togglePunctuationConversion(.backslash)
+            case #selector(fengYuToggleCaretPunctuationCommand(_:)):
+                FengYuSettingsMenuController.shared.togglePunctuationConversion(.caret)
+            case #selector(fengYuToggleUnderscorePunctuationCommand(_:)):
+                FengYuSettingsMenuController.shared.togglePunctuationConversion(.underscore)
+            case #selector(fengYuToggleYuanPunctuationCommand(_:)):
+                FengYuSettingsMenuController.shared.togglePunctuationConversion(.yuan)
+            case #selector(fengYuToggleSimplifiedChineseCommand(_:)):
+                FengYuSettingsMenuController.shared.toggleSimplifiedChinese()
+            case #selector(fengYuToggleRememberAppInputModeCommand(_:)):
+                FengYuSettingsMenuController.shared.toggleRememberAppInputMode()
+            case #selector(fengYuSetCurrentAppChineseRuleCommand(_:)):
+                FengYuSettingsMenuController.shared.setCurrentAppRule(
+                    .chinese,
+                    fallbackBundleIdentifier: inputClient?.bundleIdentifier()
+                )
+            case #selector(fengYuSetCurrentAppEnglishRuleCommand(_:)):
+                FengYuSettingsMenuController.shared.setCurrentAppRule(
+                    .english,
+                    fallbackBundleIdentifier: inputClient?.bundleIdentifier()
+                )
+            case #selector(fengYuClearCurrentAppRuleCommand(_:)):
+                FengYuSettingsMenuController.shared.setCurrentAppRule(
+                    .none,
+                    fallbackBundleIdentifier: inputClient?.bundleIdentifier()
+                )
+            case #selector(fengYuSelectHorizontalOrientationCommand(_:)):
+                FengYuSettingsMenuController.shared.selectOrientation(.horizontal)
+            case #selector(fengYuSelectVerticalOrientationCommand(_:)):
+                FengYuSettingsMenuController.shared.selectOrientation(.vertical)
+            case #selector(fengYuSelectSystemColorSchemeCommand(_:)):
+                FengYuSettingsMenuController.shared.selectColorScheme(.system)
+            case #selector(fengYuSelectLightColorSchemeCommand(_:)):
+                FengYuSettingsMenuController.shared.selectColorScheme(.light)
+            case #selector(fengYuSelectDarkColorSchemeCommand(_:)):
+                FengYuSettingsMenuController.shared.selectColorScheme(.dark)
+            case #selector(fengYuOpenAppearancePreferencesCommand(_:)):
+                FengYuSettingsMenuController.shared.openPreferences(tab: .appearance)
+            case #selector(fengYuOpenAppRulesPreferencesCommand(_:)):
+                FengYuSettingsMenuController.shared.openPreferences(tab: .appRules)
+            case #selector(fengYuManageCustomWordsCommand(_:)):
+                FengYuSettingsMenuController.shared.manageCustomWords()
+            case #selector(fengYuOpenUserDirectoryCommand(_:)):
+                FengYuSettingsMenuController.shared.openUserDirectory()
+            case #selector(fengYuShowDiagnosticsCommand(_:)):
+                FengYuSettingsMenuController.shared.showDiagnostics()
+            case #selector(fengYuResetSettingsCommand(_:)):
+                FengYuSettingsMenuController.shared.resetSettings()
+            default:
+                return false
+            }
+            return true
+        }
+        if !handled {
             super.doCommand(by: selector, command: infoDictionary)
         }
     }
@@ -513,7 +524,7 @@ final class WindWhisperInputController: IMKInputController, @unchecked Sendable 
         clientWindowLevel: CGWindowLevel
     ) {
         let updateToken = candidateWindowUpdateGate.beginUpdate()
-        let operation: () -> Void = { [weak self] in
+        runOnMainActor { [weak self] in
             guard let self, self.candidateWindowUpdateGate.isCurrent(updateToken) else {
                 return
             }
@@ -523,25 +534,15 @@ final class WindWhisperInputController: IMKInputController, @unchecked Sendable 
                 clientWindowLevel: clientWindowLevel
             )
         }
-        if Thread.isMainThread {
-            operation()
-        } else {
-            DispatchQueue.main.async(execute: operation)
-        }
     }
 
     private func hideCandidateWindow() {
         let updateToken = candidateWindowUpdateGate.invalidate()
-        let operation: () -> Void = { [weak self] in
+        runOnMainActor { [weak self] in
             guard let self, self.candidateWindowUpdateGate.isCurrent(updateToken) else {
                 return
             }
             self.candidateWindow.hide()
-        }
-        if Thread.isMainThread {
-            operation()
-        } else {
-            DispatchQueue.main.async(execute: operation)
         }
     }
 
@@ -554,28 +555,30 @@ final class WindWhisperInputController: IMKInputController, @unchecked Sendable 
             return
         }
         let clientWindowLevel = client.windowLevel()
-        let operation: () -> Void = { [weak self] in
+        runOnMainActor { [weak self] in
             self?.inputModeIndicator.show(
                 state: state,
                 anchorRect: anchorRect,
                 clientWindowLevel: clientWindowLevel
             )
         }
-        if Thread.isMainThread {
-            operation()
-        } else {
-            DispatchQueue.main.async(execute: operation)
-        }
     }
 
     private func hideInputModeIndicator() {
-        let operation: () -> Void = { [weak self] in
+        runOnMainActor { [weak self] in
             self?.inputModeIndicator.hide()
         }
+    }
+
+    private func runOnMainActor(_ operation: @escaping @MainActor @Sendable () -> Void) {
         if Thread.isMainThread {
-            operation()
+            MainActor.assumeIsolated {
+                operation()
+            }
         } else {
-            DispatchQueue.main.async(execute: operation)
+            DispatchQueue.main.async {
+                operation()
+            }
         }
     }
 }
@@ -607,6 +610,7 @@ final class CandidateWindowUpdateGate: @unchecked Sendable {
     }
 }
 
+@MainActor
 extension WindWhisperInputController {
     @objc func fengYuSelectFlypySchemaCommand(_ command: Any) {
         FengYuSettingsMenuController.shared.selectSchema(.flypy)
