@@ -2,6 +2,7 @@
 
 #include <windows.h>
 
+#include <chrono>
 #include <filesystem>
 #include <fstream>
 
@@ -63,14 +64,20 @@ int wmain() {
     std::filesystem::remove_all(sync_dir, remove_error);
     std::filesystem::create_directories(sync_dir, remove_error);
     const std::filesystem::path main_sync = sync_dir / L"custom_words.tsv";
+    const int64_t now_ts = static_cast<int64_t>(
+        std::chrono::duration_cast<std::chrono::seconds>(
+            std::chrono::system_clock::now().time_since_epoch())
+            .count());
+    const int64_t older_ts = now_ts - 600;
+    const int64_t newer_ts = now_ts - 60;
     fengyu::CustomPhraseDocument sync_doc;
-    sync_doc.entries.push_back({L"保留词", "blc", std::nullopt, 1000});
-    sync_doc.entries.push_back({L"待删词", "dsc", std::nullopt, 1000});
+    sync_doc.entries.push_back({L"保留词", "blc", std::nullopt, older_ts});
+    sync_doc.entries.push_back({L"待删词", "dsc", std::nullopt, older_ts});
     CHECK(fengyu::SaveCustomPhrases(main_sync, sync_doc, &error));
 
     {
         std::ofstream conflict(sync_dir / L"custom_words 2.tsv", std::ios::binary);
-        conflict << "\xE5\xBE\x85\xE5\x88\xA0\xE8\xAF\x8D\tdsc\t\t2000\t1\n";
+        conflict << "\xE5\xBE\x85\xE5\x88\xA0\xE8\xAF\x8D\tdsc\t\t" << newer_ts << "\t1\n";
     }
     fengyu::CustomPhraseDocument reconciled;
     CHECK(fengyu::LoadCustomPhrases(main_sync, &reconciled, &error));
