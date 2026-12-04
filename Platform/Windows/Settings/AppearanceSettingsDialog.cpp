@@ -595,9 +595,11 @@ void CreateDialogControls(HWND window, DialogState *state) {
     y += S(38);
 
     // Section 3: Multi-device Sync Directory
+    const std::wstring sync_section_title =
+        L"多端数据同步（选择网盘 / Syncthing 目录，本机分片 ID：" +
+        Utf8ToWideString(DeviceId()) + L"）";
     HWND h3 = CreateWindowW(
-        L"STATIC", L"多端数据同步（选择网盘 / Syncthing 目录，本机分片 ID：" +
-                       Utf8ToWideString(DeviceId()) + L"）",
+        L"STATIC", sync_section_title.c_str(),
         WS_CHILD | WS_VISIBLE, left, y, content_w, S(22), window, nullptr,
         instance, nullptr);
     y += S(26);

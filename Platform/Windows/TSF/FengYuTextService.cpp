@@ -462,12 +462,10 @@ public:
 
     ~FengYuTextServiceState() {
         user_data_watcher_.reset();
+        candidate_window_.Hide();
+        sessions_.clear();
+        ResolveEngine();
         std::lock_guard<std::mutex> guard(engine_mutex_);
-        if (engine_future_.valid()) {
-            try {
-                if (!engine_) engine_ = engine_future_.get();
-            } catch (...) {}
-        }
         fy_engine_destroy(engine_);
         engine_ = nullptr;
     }
@@ -568,13 +566,6 @@ public:
         } else {
             pending_host_chars_.erase(context);
         }
-    }
-
-    ~FengYuTextServiceState() {
-        candidate_window_.Hide();
-        sessions_.clear();
-        ResolveEngine();
-        fy_engine_destroy(engine_);
     }
 
     std::shared_ptr<FengYuContextSession> Find(ITfContext *context) const {
