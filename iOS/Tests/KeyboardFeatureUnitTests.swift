@@ -291,4 +291,177 @@ final class KeyboardFeatureUnitTests: XCTestCase {
         XCTAssertTrue(localCustom.contains("远程词\tycc\t3500000\t1800\t0"))
         XCTAssertTrue(localCustom.contains("旧词\tjc\t\t1500\t1"))
     }
+
+    // MARK: - Smart Input Routing & Direct Transforms
+
+    func testSmartInputRoutesChineseSemicolonAndEqualsWithLayoutSwitch() {
+        XCTAssertEqual(
+            KeyboardSmartInput.routeToEngine(
+                keyTitle: "；",
+                usesChineseSymbols: true,
+                hasActiveComposition: false,
+                activeComposition: "",
+                isSymbolsLayout: false
+            ),
+            .keyCode(0x3B, switchToLayout: .letters)
+        )
+        XCTAssertEqual(
+            KeyboardSmartInput.routeToEngine(
+                keyTitle: "=",
+                usesChineseSymbols: true,
+                hasActiveComposition: false,
+                activeComposition: "",
+                isSymbolsLayout: true
+            ),
+            .keyCode(0x3D, switchToLayout: .numbers)
+        )
+        XCTAssertEqual(
+            KeyboardSmartInput.routeToEngine(
+                keyTitle: "=",
+                usesChineseSymbols: false,
+                hasActiveComposition: false,
+                activeComposition: "",
+                isSymbolsLayout: true
+            ),
+            .none
+        )
+        XCTAssertEqual(
+            KeyboardSmartInput.routeToEngine(
+                keyTitle: ";",
+                usesChineseSymbols: false,
+                hasActiveComposition: false,
+                activeComposition: "",
+                isSymbolsLayout: false
+            ),
+            .none
+        )
+    }
+
+    func testSmartInputRoutesCalculatorAndCompositionChinesePunctuation() {
+        XCTAssertEqual(
+            KeyboardSmartInput.routeToEngine(
+                keyTitle: "。",
+                usesChineseSymbols: true,
+                hasActiveComposition: true,
+                activeComposition: "=3",
+                isSymbolsLayout: false
+            ),
+            .keyCode(0x2E, switchToLayout: nil)
+        )
+        XCTAssertEqual(
+            KeyboardSmartInput.routeToEngine(
+                keyTitle: "（",
+                usesChineseSymbols: true,
+                hasActiveComposition: true,
+                activeComposition: "=3*",
+                isSymbolsLayout: false
+            ),
+            .keyCode(0x28, switchToLayout: nil)
+        )
+        XCTAssertEqual(
+            KeyboardSmartInput.routeToEngine(
+                keyTitle: "）",
+                usesChineseSymbols: true,
+                hasActiveComposition: true,
+                activeComposition: "=3*(1+2",
+                isSymbolsLayout: false
+            ),
+            .keyCode(0x29, switchToLayout: nil)
+        )
+        XCTAssertEqual(
+            KeyboardSmartInput.routeToEngine(
+                keyTitle: "（",
+                usesChineseSymbols: true,
+                hasActiveComposition: true,
+                activeComposition: "ni",
+                isSymbolsLayout: false
+            ),
+            .keyCode(0x28, switchToLayout: nil)
+        )
+        XCTAssertEqual(
+            KeyboardSmartInput.routeToEngine(
+                keyTitle: "《",
+                usesChineseSymbols: true,
+                hasActiveComposition: true,
+                activeComposition: "ni",
+                isSymbolsLayout: true
+            ),
+            .keyCode(0x3C, switchToLayout: nil)
+        )
+    }
+
+    func testSmartHalfWidthPunctuationAfterDigitsAndAutoPair() {
+        XCTAssertEqual(
+            KeyboardSmartInput.transformDirectInput(
+                rawText: "。",
+                contextBeforeInput: "3",
+                usesChineseSymbols: true,
+                autoPairPunctuation: false
+            ),
+            .init(text: ".", cursorBack: 0)
+        )
+        XCTAssertEqual(
+            KeyboardSmartInput.transformDirectInput(
+                rawText: "：",
+                contextBeforeInput: "12",
+                usesChineseSymbols: true,
+                autoPairPunctuation: false
+            ),
+            .init(text: ":", cursorBack: 0)
+        )
+        XCTAssertEqual(
+            KeyboardSmartInput.transformDirectInput(
+                rawText: "。",
+                contextBeforeInput: "你好",
+                usesChineseSymbols: true,
+                autoPairPunctuation: false
+            ),
+            .init(text: "。", cursorBack: 0)
+        )
+        XCTAssertEqual(
+            KeyboardSmartInput.transformDirectInput(
+                rawText: "。",
+                contextBeforeInput: "3.",
+                usesChineseSymbols: true,
+                autoPairPunctuation: false
+            ),
+            .init(text: "。", cursorBack: 0)
+        )
+        XCTAssertEqual(
+            KeyboardSmartInput.transformDirectInput(
+                rawText: "（",
+                contextBeforeInput: "你好",
+                usesChineseSymbols: true,
+                autoPairPunctuation: false
+            ),
+            .init(text: "（", cursorBack: 0)
+        )
+        XCTAssertEqual(
+            KeyboardSmartInput.transformDirectInput(
+                rawText: "（",
+                contextBeforeInput: "你好",
+                usesChineseSymbols: true,
+                autoPairPunctuation: true
+            ),
+            .init(text: "（）", cursorBack: 1)
+        )
+        XCTAssertEqual(
+            KeyboardSmartInput.transformDirectInput(
+                rawText: "“”",
+                contextBeforeInput: "",
+                usesChineseSymbols: true,
+                autoPairPunctuation: true
+            ),
+            .init(text: "“”", cursorBack: 1)
+        )
+        XCTAssertEqual(
+            KeyboardSmartInput.transformDirectInput(
+                rawText: "(",
+                contextBeforeInput: "fn",
+                usesChineseSymbols: false,
+                autoPairPunctuation: true
+            ),
+            .init(text: "()", cursorBack: 1)
+        )
+    }
 }

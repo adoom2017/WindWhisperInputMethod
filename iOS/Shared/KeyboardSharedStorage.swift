@@ -18,6 +18,9 @@ enum KeyboardSharedPreferences {
     /// Show an ephemeral privacy-first quick-paste capsule when new clipboard text is detected.
     static let clipboardCapsuleEnabledKey = "clipboardCapsuleEnabled"
     static let defaultClipboardCapsuleEnabled = true
+    /// Automatically complete paired punctuation (e.g. （） 【】 《》 “” ‘’) and move the caret inside.
+    static let autoPairPunctuationKey = "autoPairPunctuation"
+    static let defaultAutoPairPunctuation = false
     static let deviceIdKey = "WindWhisperDeviceId"
     static let userFrequencyDidSyncNotification = "com.shendongchun.windwhisper.userFrequencyDidSync"
     static let syncFolderBookmarkKey = "syncFolderBookmark"
@@ -722,5 +725,121 @@ struct UserDataFolderSynchronizer: Sendable {
             changed = true
         }
         return changed
+    }
+}
+
+enum KeyboardSmartInput {
+    struct DirectInputResult: Equatable {
+        let text: String
+        let cursorBack: Int
+    }
+
+    enum TargetLayout: Equatable {
+        case letters
+        case numbers
+    }
+
+    enum EngineKeyRoute: Equatable {
+        case none
+        case keyCode(Int32, switchToLayout: TargetLayout?)
+    }
+
+    /// Routes soft-keyboard symbol/punctuation taps into the Swift input engine
+    /// when starting or continuing `=` calculator mode, `;` prefix command mode,
+    /// or an active Chinese composition.
+    static func routeToEngine(
+        keyTitle: String,
+        usesChineseSymbols: Bool,
+        hasActiveComposition: Bool,
+        activeComposition: String,
+        isSymbolsLayout: Bool
+    ) -> EngineKeyRoute {
+        guard usesChineseSymbols else { return .none }
+
+        let isCalculatorMode = hasActiveComposition && activeComposition.hasPrefix("=")
+
+        if !hasActiveComposition {
+            if keyTitle == "=" {
+                return .keyCode(0x3D, switchToLayout: isSymbolsLayout ? .numbers : nil)
+            }
+            if keyTitle == ";" || keyTitle == "；" {
+                return .keyCode(0x3B, switchToLayout: .letters)
+            }
+            return .none
+        }
+
+        if isCalculatorMode {
+            switch keyTitle {
+            case "。": return .keyCode(0x2E, switchToLayout: nil)
+            case "（": return .keyCode(0x28, switchToLayout: nil)
+            case "）": return .keyCode(0x29, switchToLayout: nil)
+            case "，": return .keyCode(0x2C, switchToLayout: nil)
+            default: break
+            }
+        } else {
+            switch keyTitle {
+            case "，": return .keyCode(0x2C, switchToLayout: nil)
+            case "。": return .keyCode(0x2E, switchToLayout: nil)
+            case "？": return .keyCode(0x3F, switchToLayout: nil)
+            case "！": return .keyCode(0x21, switchToLayout: nil)
+            case "：": return .keyCode(0x3A, switchToLayout: nil)
+            case "；": return .keyCode(0x3B, switchToLayout: nil)
+            case "（": return .keyCode(0x28, switchToLayout: nil)
+            case "）": return .keyCode(0x29, switchToLayout: nil)
+            case "【": return .keyCode(0x5B, switchToLayout: nil)
+            case "】": return .keyCode(0x5D, switchToLayout: nil)
+            case "《": return .keyCode(0x3C, switchToLayout: nil)
+            case "》": return .keyCode(0x3E, switchToLayout: nil)
+            default: break
+            }
+        }
+
+        if keyTitle.unicodeScalars.count == 1,
+           let scalar = keyTitle.unicodeScalars.first,
+           scalar.isASCII,
+           scalar.value >= 0x20, scalar.value <= 0x7E {
+            return .keyCode(Int32(bitPattern: scalar.value), switchToLayout: nil)
+        }
+
+        return .none
+    }
+
+    /// Transforms a direct soft-keyboard insertion (not handled by engine composition)
+    /// for smart half-width punctuation after ASCII digits and optional paired-symbol
+    /// auto-completion with caret rewind.
+    static func transformDirectInput(
+        rawText: String,
+        contextBeforeInput: String?,
+        usesChineseSymbols: Bool,
+        autoPairPunctuation: Bool
+    ) -> DirectInputResult {
+        if usesChineseSymbols,
+           let last = contextBeforeInput?.last,
+           last.isASCII, last.isNumber {
+            if rawText == "。" {
+                return DirectInputResult(text: ".", cursorBack: 0)
+            }
+            if rawText == "：" {
+                return DirectInputResult(text: ":", cursorBack: 0)
+            }
+        }
+
+        if autoPairPunctuation {
+            switch rawText {
+            case "（": return DirectInputResult(text: "（）", cursorBack: 1)
+            case "【": return DirectInputResult(text: "【】", cursorBack: 1)
+            case "《": return DirectInputResult(text: "《》", cursorBack: 1)
+            case "“”": return DirectInputResult(text: "“”", cursorBack: 1)
+            case "‘’": return DirectInputResult(text: "‘’", cursorBack: 1)
+            case "(":  return DirectInputResult(text: "()", cursorBack: 1)
+            case "[":  return DirectInputResult(text: "[]", cursorBack: 1)
+            case "{":  return DirectInputResult(text: "{}", cursorBack: 1)
+            case "\"": return DirectInputResult(text: "\"\"", cursorBack: 1)
+            case "'":  return DirectInputResult(text: "''", cursorBack: 1)
+            default: break
+            }
+        }
+
+        return DirectInputResult(text: rawText, cursorBack: 0)
     }
 }

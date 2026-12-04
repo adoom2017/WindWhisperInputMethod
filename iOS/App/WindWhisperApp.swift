@@ -78,6 +78,12 @@ struct SettingsView: View {
     )
     private var clipboardCapsuleEnabled = KeyboardSharedPreferences.defaultClipboardCapsuleEnabled
 
+    @AppStorage(
+        KeyboardSharedPreferences.autoPairPunctuationKey,
+        store: UserDefaults(suiteName: KeyboardSharedPreferences.appGroupIdentifier)
+    )
+    private var autoPairPunctuation = KeyboardSharedPreferences.defaultAutoPairPunctuation
+
     @Environment(\.openURL) private var openURL
     @State private var trialText = ""
 
@@ -153,6 +159,12 @@ struct SettingsView: View {
                     Toggle("剪贴板快捷胶囊", isOn: $clipboardCapsuleEnabled)
                 } footer: {
                     Text("检测到新复制的验证码、链接或文本时，在候选栏上方短暂显示快捷粘贴胶囊。点击粘贴、开始输入或片刻后自动清除，不保存任何历史记录。需开启“允许完全访问”。")
+                }
+
+                Section {
+                    Toggle("成对符号自动补全", isOn: $autoPairPunctuation)
+                } footer: {
+                    Text("输入括号、书名号或引号（如 （、【、《、“”、（ 等）时自动补全右半边并将光标移到符号中间。中文模式下数字后的 。 和 ： 会自动转为半角 . 和 :。")
                 }
 
                 Section("按键反馈") {

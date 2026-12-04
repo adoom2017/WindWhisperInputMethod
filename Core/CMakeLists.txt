@@ -22,3 +22,7 @@ add_test(NAME user_frequency COMMAND fy_engine_user_frequency)
 add_executable(fy_engine_punctuation tests/punctuation.cpp)
 target_link_libraries(fy_engine_punctuation PRIVATE fy_engine)
 add_test(NAME punctuation COMMAND fy_engine_punctuation)
+
+add_executable(fy_engine_dynamic_commands tests/dynamic_commands.cpp)
+target_link_libraries(fy_engine_dynamic_commands PRIVATE fy_engine)
+add_test(NAME dynamic_commands COMMAND fy_engine_dynamic_commands)

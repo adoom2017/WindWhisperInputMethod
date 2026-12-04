@@ -44,6 +44,14 @@ private enum KeyboardPreferences {
         return defaults.bool(forKey: KeyboardSharedPreferences.clipboardCapsuleEnabledKey)
     }
 
+    static var autoPairPunctuation: Bool {
+        guard let defaults = UserDefaults(suiteName: KeyboardSharedPreferences.appGroupIdentifier),
+              defaults.object(forKey: KeyboardSharedPreferences.autoPairPunctuationKey) != nil else {
+            return KeyboardSharedPreferences.defaultAutoPairPunctuation
+        }
+        return defaults.bool(forKey: KeyboardSharedPreferences.autoPairPunctuationKey)
+    }
+
     static var selectedSchemaIdentifier: String {
         UserDefaults(suiteName: KeyboardSharedPreferences.appGroupIdentifier)?
             .string(forKey: KeyboardSharedPreferences.schemaKey)
@@ -526,6 +534,7 @@ final class KeyboardViewController: UIInputViewController, UICollectionViewDataS
     private var backspaceSwipeConsumedTouch = false
     private var showDoublePinyinHintsPreference = KeyboardSharedPreferences.defaultShowDoublePinyinHints
     private var clipboardCapsuleEnabledPreference = KeyboardSharedPreferences.defaultClipboardCapsuleEnabled
+    private var autoPairPunctuationPreference = KeyboardSharedPreferences.defaultAutoPairPunctuation
     private var activeSchema: FengYuSchema = .flypy
     /// In-memory only: tracks the last seen `UIPasteboard.general.changeCount`
     /// for this extension process so unchanged pasteboard content is never re-read.
@@ -541,6 +550,7 @@ final class KeyboardViewController: UIInputViewController, UICollectionViewDataS
     private var customWordsRefreshTimer: Timer?
     private var isObservingDarwinSync = false
     private var hasActiveEngineComposition = false
+    private var activeCompositionText = ""
     /// True while this keyboard edits the host, so the host's synchronous
     /// change callbacks are not mistaken for the user moving the caret.
     private var isEditingHost = false
@@ -554,6 +564,8 @@ final class KeyboardViewController: UIInputViewController, UICollectionViewDataS
     private var isHostSettling = false
     private var hostSettleTimer: Timer?
     private var pendingCommit = ""
+    private var pendingPreCommitCursorBack = 0
+    private var pendingCommitCursorBack = 0
     /// Whether the host reports a commit back through textDidChange (UIKit) or
     /// not (Flutter, 闲鱼). Learned from a commit: an echo before the deadline
     /// (merged calls can delay it past settling) means it does.
@@ -685,6 +697,8 @@ final class KeyboardViewController: UIInputViewController, UICollectionViewDataS
         usesInlineComposition = KeyboardPreferences.inlineComposition
         showDoublePinyinHintsPreference = KeyboardPreferences.showDoublePinyinHints
         clipboardCapsuleEnabledPreference = KeyboardPreferences.clipboardCapsuleEnabled
+        autoPairPunctuationPreference = KeyboardPreferences.autoPairPunctuation
+        _ = session?.setOption("auto_pair_punct", enabled: autoPairPunctuationPreference)
         activeSchema = FengYuSchema(rawValue: KeyboardPreferences.selectedSchemaIdentifier) ?? .flypy
         #endif
         updateDoublePinyinHintsVisibility()
@@ -787,6 +801,7 @@ final class KeyboardViewController: UIInputViewController, UICollectionViewDataS
         guard hasActiveEngineComposition else { return }
         session?.clearComposition()
         hasActiveEngineComposition = false
+        activeCompositionText = ""
         updateCompositionDisplay("")
         if session != nil { showQuickPunctuation() }
     }
@@ -901,6 +916,7 @@ final class KeyboardViewController: UIInputViewController, UICollectionViewDataS
         session?.clearComposition()
         session = nil
         hasActiveEngineComposition = false
+        activeCompositionText = ""
         startupTask?.cancel()
         startupTask = Task { [weak self] in
             let startedAt = ProcessInfo.processInfo.systemUptime
@@ -920,6 +936,7 @@ final class KeyboardViewController: UIInputViewController, UICollectionViewDataS
                 }
                 service = result.service
                 session = result.session
+                _ = session?.setOption("auto_pair_punct", enabled: autoPairPunctuationPreference)
                 startupErrorDescription = nil
                 let elapsedMilliseconds = Int(
                     (ProcessInfo.processInfo.systemUptime - startedAt) * 1_000
@@ -1058,7 +1075,8 @@ final class KeyboardViewController: UIInputViewController, UICollectionViewDataS
         try verifySpacebarTrackpadAndBackspaceSwipe()
         try verifyXiaoheKeycapHints()
         try verifyClipboardCapsule()
-        return "PASS collection: \(count) items, \(created) additional cells, \(rounds) scroll batches, selection 6/33/last, stale batch rejected, query reset, local and inline composition, predictions, learned predictions, trackpad/swipe, keycap hints, clipboard capsule"
+        try verifySmartInputAndDynamicCommands()
+        return "PASS collection: \(count) items, \(created) additional cells, \(rounds) scroll batches, selection 6/33/last, stale batch rejected, query reset, local and inline composition, predictions, learned predictions, trackpad/swipe, keycap hints, clipboard capsule, smart input & dynamic commands"
     }
 
     private func typeTestCode(_ text: String) {
@@ -1085,7 +1103,8 @@ final class KeyboardViewController: UIInputViewController, UICollectionViewDataS
         repeat {
             RunLoop.main.run(until: Date().addingTimeInterval(0.01))
             let proxyBusy = (testDocumentProxy as? TouchTestDocumentProxy)?.hasQueuedCalls == true
-            if !isHostSettling, pendingMarkedComposition == nil, pendingCommit.isEmpty, !proxyBusy { return }
+            if !isHostSettling, pendingMarkedComposition == nil, pendingCommit.isEmpty,
+               pendingPreCommitCursorBack == 0, pendingCommitCursorBack == 0, !proxyBusy { return }
         } while Date() < deadline
     }
 
@@ -1409,6 +1428,7 @@ final class KeyboardViewController: UIInputViewController, UICollectionViewDataS
         }
         session?.clearComposition()
         hasActiveEngineComposition = false
+        activeCompositionText = ""
         updateCompositionDisplay("")
 
         // Spacebar cursor trackpad moves caret cleanly and suppresses space insertion.
@@ -1524,6 +1544,129 @@ final class KeyboardViewController: UIInputViewController, UICollectionViewDataS
         try check(!isClipboardCapsuleVisible && clipboardStateMachine.activeItem == nil, "wiped when user types")
         try check(clipboardPreviewLabel.text == nil && clipboardBadgeLabel.text == nil
                   && clipboardPasteButton.accessibilityLabel == nil, "wiped UI labels when user types")
+    }
+
+    private func verifySmartInputAndDynamicCommands() throws {
+        func check(_ condition: Bool, _ step: String) throws {
+            guard condition else { throw InputEngineError.smokeAssertion("smart-input \(step)") }
+        }
+        func makeProxy(text: String = "", cursor: Int = 0) -> TouchTestDocumentProxy {
+            let p = TouchTestDocumentProxy(text: text, cursor: cursor)
+            testDocumentProxy = p
+            return p
+        }
+        var proxy = makeProxy()
+        let savedAutoPair = autoPairPunctuationPreference
+        let savedLayout = layoutMode
+        defer {
+            testDocumentProxy = nil
+            autoPairPunctuationPreference = savedAutoPair
+            _ = session?.setOption("auto_pair_punct", enabled: false)
+            _ = session?.setOption("ascii_mode", enabled: false)
+            layoutMode = savedLayout
+            rebuildCharacterRows()
+            session?.clearComposition()
+            hasActiveEngineComposition = false
+            activeCompositionText = ""
+            updateCompositionDisplay("")
+        }
+
+        _ = session?.setOption("ascii_mode", enabled: false)
+        _ = session?.setOption("auto_pair_punct", enabled: false)
+        autoPairPunctuationPreference = false
+        usesInlineComposition = true
+
+        // 1. Chinese 123 keyboard "；" triggers ; command mode and switches to letters.
+        layoutMode = .numbers
+        rebuildCharacterRows()
+        typeTestCode("；")
+        try check(layoutMode == .letters, "semicolon switched to letters")
+        try check(activeCompositionText == ";", "semicolon entered command mode")
+        if case .candidate(let first)? = suggestionItems.first {
+            try check(first.text == "；", "semicolon candidate #1")
+        } else {
+            try check(false, "missing semicolon candidate")
+        }
+        typeTestCode("ts")
+        if case .candidate(let ts)? = suggestionItems.first {
+            try check(ts.text.allSatisfy(\.isNumber) && ts.text.count >= 10, "ts candidate")
+        } else {
+            try check(false, "missing ts candidate")
+        }
+        space()
+        settleHost()
+        try check(proxy.text.allSatisfy(\.isNumber) && proxy.text.count >= 10, "committed timestamp")
+
+        // 2. Chinese #+= keyboard "=" triggers calculator, switches to numbers, and maps 。 -> .
+        proxy = makeProxy()
+        layoutMode = .symbols
+        rebuildCharacterRows()
+        typeTestCode("=")
+        try check(layoutMode == .numbers, "equals switched to numbers")
+        typeTestCode("3。14")
+        layoutMode = .symbols
+        rebuildCharacterRows()
+        typeTestCode("*")
+        layoutMode = .numbers
+        rebuildCharacterRows()
+        typeTestCode("2")
+        if case .candidate(let calc)? = suggestionItems.first {
+            try check(calc.text == "6.28", "calculator result 6.28 (got \(calc.text))")
+        } else {
+            try check(false, "missing calculator candidate")
+        }
+        space()
+        settleHost()
+        try check(proxy.text == "6.28", "committed calculator result")
+
+        // 3. Smart half-width punctuation after digits.
+        proxy = makeProxy()
+        layoutMode = .numbers
+        rebuildCharacterRows()
+        typeTestCode("3。14")
+        try check(proxy.text == "3.14", "smart decimal dot (got \(proxy.text))")
+
+        proxy = makeProxy()
+        typeTestCode("12：30")
+        try check(proxy.text == "12:30", "smart time colon (got \(proxy.text))")
+
+        proxy = makeProxy(text: "你好", cursor: 2)
+        typeTestCode("。")
+        try check(proxy.text == "你好。", "full-width dot after Chinese")
+
+        proxy = makeProxy(text: "9", cursor: 1)
+        insertPunctuation("。")
+        try check(proxy.text == "9.", "quick punctuation bar smart dot")
+
+        // 4. Auto-pair punctuation OFF vs ON.
+        proxy = makeProxy()
+        autoPairPunctuationPreference = false
+        typeTestCode("（")
+        try check(proxy.text == "（" && proxy.textBeforeCaret == "（", "auto-pair OFF")
+
+        proxy = makeProxy()
+        autoPairPunctuationPreference = true
+        typeTestCode("（")
+        try check(proxy.text == "（）" && proxy.textBeforeCaret == "（", "auto-pair ON paren")
+
+        proxy = makeProxy()
+        let quotesButton = UIButton()
+        quotesButton.setTitle("“”", for: .normal)
+        keyPressed(quotesButton)
+        settleHost()
+        try check(proxy.text == "“”" && proxy.textBeforeCaret == "“", "auto-pair ON quotes")
+
+        // Active composition + auto-pair commit via engine.
+        proxy = makeProxy()
+        _ = session?.setOption("auto_pair_punct", enabled: true)
+        layoutMode = .letters
+        rebuildCharacterRows()
+        typeTestCode("ni")
+        layoutMode = .numbers
+        rebuildCharacterRows()
+        typeTestCode("（")
+        settleHost()
+        try check(proxy.text == "你（）" && proxy.textBeforeCaret == "你（", "engine auto-pair commit cursor back (text=\(proxy.text), before=\(proxy.textBeforeCaret))")
     }
     #endif
 
@@ -2646,9 +2789,49 @@ final class KeyboardViewController: UIInputViewController, UICollectionViewDataS
         }
     }
 
+    private var effectiveContextBeforeInput: String {
+        (textDocumentProxy.documentContextBeforeInput ?? "") + pendingCommit
+    }
+
+    private func applyTargetLayoutIfNeeded(_ target: KeyboardSmartInput.TargetLayout?) {
+        guard let target else { return }
+        let desired: LayoutMode = (target == .letters) ? .letters : .numbers
+        guard layoutMode != desired else { return }
+        layoutMode = desired
+        rebuildCharacterRows()
+    }
+
+    private func insertDirectResult(_ result: KeyboardSmartInput.DirectInputResult) {
+        commitToHost(result.text, cursorBack: result.cursorBack)
+        if result.cursorBack == 0 {
+            session?.noteHostText(result.text)
+        } else {
+            session?.noteHostText("")
+        }
+    }
+
     private func insertPunctuation(_ punctuation: String) {
         dismissClipboardCapsule()
-        textDocumentProxy.insertText(punctuation)
+        let route = KeyboardSmartInput.routeToEngine(
+            keyTitle: punctuation,
+            usesChineseSymbols: usesChineseSymbols,
+            hasActiveComposition: hasActiveEngineComposition,
+            activeComposition: activeCompositionText,
+            isSymbolsLayout: layoutMode == .symbols
+        )
+        if case .keyCode(let keyCode, let targetLayout) = route,
+           session?.process(keyCode: keyCode) == true {
+            applyTargetLayoutIfNeeded(targetLayout)
+            refresh()
+            return
+        }
+        let transformed = KeyboardSmartInput.transformDirectInput(
+            rawText: punctuation,
+            contextBeforeInput: effectiveContextBeforeInput,
+            usesChineseSymbols: usesChineseSymbols,
+            autoPairPunctuation: autoPairPunctuationPreference
+        )
+        insertDirectResult(transformed)
         endPredictions()
     }
 
@@ -2688,19 +2871,52 @@ final class KeyboardViewController: UIInputViewController, UICollectionViewDataS
         guard let title = sender.currentTitle else { return }
         dismissClipboardCapsule()
         guard layoutMode == .letters else {
-            textDocumentProxy.insertText(title)
+            let route = KeyboardSmartInput.routeToEngine(
+                keyTitle: title,
+                usesChineseSymbols: usesChineseSymbols,
+                hasActiveComposition: hasActiveEngineComposition,
+                activeComposition: activeCompositionText,
+                isSymbolsLayout: layoutMode == .symbols
+            )
+            if case .keyCode(let keyCode, let targetLayout) = route,
+               session?.process(keyCode: keyCode) == true {
+                applyTargetLayoutIfNeeded(targetLayout)
+                refresh()
+                return
+            }
+            let transformed = KeyboardSmartInput.transformDirectInput(
+                rawText: title,
+                contextBeforeInput: effectiveContextBeforeInput,
+                usesChineseSymbols: usesChineseSymbols,
+                autoPairPunctuation: autoPairPunctuationPreference
+            )
+            insertDirectResult(transformed)
             endPredictions()
             return
         }
         guard let value = title.lowercased().first else { return }
         let output = isShifted ? String(value).uppercased() : String(value)
         if isShifted {
+            if hasActiveEngineComposition,
+               activeCompositionText.hasPrefix("="),
+               let scalar = output.unicodeScalars.first,
+               session?.process(keyCode: Int32(bitPattern: scalar.value),
+                                modifierMask: InputEngineModifierMask.shift) == true {
+                if !isCapsLocked {
+                    isShifted = false
+                    lastShiftTapUptime = nil
+                    rebuildCharacterRows()
+                }
+                refresh()
+                return
+            }
             // Shifted letters are literal English input even while the Chinese
             // engine has an active composition; do not feed them as pinyin.
             if hasActiveEngineComposition, session?.process(keyCode: 0xFF0D) == true {
                 refresh()
             }
             textDocumentProxy.insertText(output)
+            session?.noteHostText(output)
             endPredictions()
             if !isCapsLocked {
                 isShifted = false
@@ -2713,6 +2929,7 @@ final class KeyboardViewController: UIInputViewController, UICollectionViewDataS
         let handled = session?.process(keyCode: keyCode) ?? false
         if !handled {
             textDocumentProxy.insertText(output)
+            session?.noteHostText(output)
             endPredictions()
         }
         if isShifted {
@@ -2785,6 +3002,7 @@ final class KeyboardViewController: UIInputViewController, UICollectionViewDataS
         guard hasActiveEngineComposition else { return }
         session?.clearComposition()
         hasActiveEngineComposition = false
+        activeCompositionText = ""
         updateCompositionDisplay("")
         if session != nil { showQuickPunctuation() }
     }
@@ -2936,7 +3154,7 @@ final class KeyboardViewController: UIInputViewController, UICollectionViewDataS
             #endif
             // Commit before marking any code that continues after it (for
             // example 比如 + n from "birun").
-            commitToHost(commit)
+            commitToHost(commit, cursorBack: snapshot.commitCursorBack)
             learnCommit(commit)
         }
         asciiButton.setTitle(snapshot.status.isASCIIMode ? "英" : "中", for: .normal)
@@ -2944,6 +3162,7 @@ final class KeyboardViewController: UIInputViewController, UICollectionViewDataS
         updateDoublePinyinHintsVisibility()
 
         let composition = snapshot.composition?.text ?? ""
+        activeCompositionText = composition
         hasActiveEngineComposition = !composition.isEmpty
         let isNewQuery = candidateQueryGeneration != snapshot.menu.queryGeneration
         candidateQueryGeneration = snapshot.menu.queryGeneration
@@ -2993,14 +3212,15 @@ final class KeyboardViewController: UIInputViewController, UICollectionViewDataS
     /// over marked text: Flutter hosts before flutter#191062 (闲鱼) insert at the
     /// caret and leave the code behind as plain text, or show a second copy
     /// that the document context never reports.
-    private func commitToHost(_ text: String) {
+    private func commitToHost(_ text: String, cursorBack: Int = 0) {
         if isHostSettling {
             // Nothing is marked while settling; this follows the previous commit.
             pendingCommit += text
+            pendingCommitCursorBack = cursorBack
             return
         }
         let replacesMarkedCode = !markedComposition.isEmpty
-        if replacesMarkedCode, text == markedComposition {
+        if replacesMarkedCode, text == markedComposition, cursorBack == 0 {
             commitMarkedCode(text)
             return
         }
@@ -3013,10 +3233,16 @@ final class KeyboardViewController: UIInputViewController, UICollectionViewDataS
                 textDocumentProxy.unmarkText()
             } else {
                 textDocumentProxy.insertText(text)
+                if cursorBack > 0 {
+                    textDocumentProxy.adjustTextPosition(byCharacterOffset: -cursorBack)
+                }
             }
         }
         markedComposition = ""
         if replacesMarkedCode {
+            if cursorBack > 0 {
+                pendingPreCommitCursorBack = cursorBack
+            }
             ignoresHostEchoUntil = ProcessInfo.processInfo.systemUptime + 0.5
             learnHostEcho()
             beginHostSettling()
@@ -3074,11 +3300,24 @@ final class KeyboardViewController: UIInputViewController, UICollectionViewDataS
         hostSettleTimer = nil
         guard isHostSettling else { return }
         isHostSettling = false
-        if !pendingCommit.isEmpty {
-            let commit = pendingCommit
-            pendingCommit = ""
+        let preCursorBack = pendingPreCommitCursorBack
+        let commit = pendingCommit
+        let cursorBack = pendingCommitCursorBack
+        pendingPreCommitCursorBack = 0
+        pendingCommit = ""
+        pendingCommitCursorBack = 0
+        if preCursorBack > 0 {
+            writeHost { textDocumentProxy.adjustTextPosition(byCharacterOffset: -preCursorBack) }
+            ignoresHostEchoUntil = ProcessInfo.processInfo.systemUptime + 0.5
+        }
+        if !commit.isEmpty {
             // Plain inserts before a mark keep their order when merged.
-            writeHost { textDocumentProxy.insertText(commit) }
+            writeHost {
+                textDocumentProxy.insertText(commit)
+                if cursorBack > 0 {
+                    textDocumentProxy.adjustTextPosition(byCharacterOffset: -cursorBack)
+                }
+            }
             ignoresHostEchoUntil = ProcessInfo.processInfo.systemUptime + 0.5
         }
         if let pending = pendingMarkedComposition {

@@ -1,4 +1,5 @@
 #include "fy_engine.h"
+#include "dynamic_commands.h"
 #include "user_frequency.h"
 
 #include <algorithm>
@@ -458,6 +459,37 @@ void refresh(fy_session *session) {
     if (raw_needle.empty()) {
         return;
     }
+    if (session->code[0] == '=') {
+        if (session->code.size() == 1) {
+            Entry entry;
+            entry.text = session->full_shape ? full_width_character('=') : "=";
+            entry.comment = "计算器 例: =1024*16";
+            entry.source_text = entry.text;
+            session->matches.push_back(std::move(entry));
+        } else {
+            for (const auto &item :
+                 windwhisper::EvaluateCalculatorExpression(session->code.substr(1))) {
+                Entry entry;
+                entry.text = item.text;
+                entry.comment = item.comment;
+                entry.source_text = item.text;
+                session->matches.push_back(std::move(entry));
+            }
+        }
+        return;
+    }
+    if (session->code[0] == ';') {
+        for (const auto &item : windwhisper::EvaluatePrefixCommand(
+                 session->code.substr(1), session->ascii_punct,
+                 session->full_shape)) {
+            Entry entry;
+            entry.text = item.text;
+            entry.comment = item.comment;
+            entry.source_text = item.text;
+            session->matches.push_back(std::move(entry));
+        }
+        return;
+    }
     const size_t marker = raw_needle.find('~');
     const std::string needle = marker == std::string::npos
                                    ? raw_needle
@@ -722,9 +754,11 @@ int fy_session_process_key(fy_session *session, uint32_t key, uint32_t modifiers
     if (session->ascii_mode) {
         return 0;
     }
+    const bool is_calc_mode = !session->code.empty() && session->code[0] == '=';
+    const bool is_cmd_mode = !session->code.empty() && session->code[0] == ';';
     if (!session->code.empty() &&
         (key == kKeyPageUp || key == kKeyPageDown ||
-         key == '-' || key == '=' || key == '+')) {
+         (!is_calc_mode && (key == '-' || key == '=' || key == '+')))) {
         fy_session_page(session, (key == kKeyPageUp || key == '-') ? -1 : 1);
         // A paging key is handled even when already at a boundary or when
         // the current code has no candidates. Never leak it to the host.
@@ -761,11 +795,15 @@ int fy_session_process_key(fy_session *session, uint32_t key, uint32_t modifiers
         fy_session_reset(session);
         return 1;
     }
-    if (key >= '1' && key <= '9' && !session->code.empty()) {
+    if (key >= '1' && key <= '9' && !session->code.empty() && !is_calc_mode) {
         return fy_session_select_candidate(session, key - '1');
     }
     if (is_key(key, 0x0D, kKeyReturn)) {
         if (session->code.empty()) return 0;
+        if ((is_calc_mode || is_cmd_mode) && !session->matches.empty()) {
+            return fy_session_select_candidate(
+                session, session->highlighted % kPageSize);
+        }
         const std::string code = session->code;
         fy_session_reset(session);
         session->commit = code;
@@ -782,6 +820,41 @@ int fy_session_process_key(fy_session *session, uint32_t key, uint32_t modifiers
                          session, session->highlighted % kPageSize);
     }
     if (key >= 0x20 && key <= 0x7E) {
+        if (session->code.empty() && (key == '=' || key == ';')) {
+            session->code.push_back(static_cast<char>(key));
+            refresh(session);
+            return 1;
+        }
+        if (is_calc_mode) {
+            if (key == '=') {
+                if (session->code.size() == 1) {
+                    const std::string eq = session->full_shape
+                                               ? full_width_character('=')
+                                               : "=";
+                    fy_session_reset(session);
+                    session->commit = eq + eq;
+                    return 1;
+                }
+                if (!session->matches.empty()) {
+                    return fy_session_select_candidate(
+                        session, session->highlighted % kPageSize);
+                }
+                const std::string raw = session->code;
+                fy_session_reset(session);
+                session->commit = raw;
+                return 1;
+            }
+            const bool is_expr_char =
+                (key >= '0' && key <= '9') || key == '.' || key == '+' ||
+                key == '-' || key == '*' || key == '/' || key == '%' ||
+                key == '^' || key == '(' || key == ')' || key == ',' ||
+                (key >= 'a' && key <= 'z') || (key >= 'A' && key <= 'Z');
+            if (is_expr_char) {
+                session->code.push_back(static_cast<char>(key));
+                refresh(session);
+                return 1;
+            }
+        }
         if (key == '~') {
             if (session->code.empty() || session->matches.empty()) {
                 return 0;
@@ -789,6 +862,28 @@ int fy_session_process_key(fy_session *session, uint32_t key, uint32_t modifiers
         }
         const bool letter = (key >= 'a' && key <= 'z') ||
                             (key >= 'A' && key <= 'Z');
+        if (is_cmd_mode && letter) {
+            const std::string candidate_cmd =
+                session->code.substr(1) + static_cast<char>(key);
+            if (windwhisper::HasPrefixCommandMatch(candidate_cmd)) {
+                session->code.push_back(static_cast<char>(key));
+                refresh(session);
+                return 1;
+            }
+            // No prefix command matches: commit the semicolon and fall back to
+            // normal Chinese composition with the accumulated letters.
+            const std::string semicolon =
+                (session->ascii_punct && !session->full_shape)
+                    ? ";"
+                    : "\xEF\xBC\x9B";
+            fy_session_reset(session);
+            session->commit = semicolon;
+            for (char ch : candidate_cmd) {
+                session->code.push_back(ch);
+            }
+            refresh(session);
+            return 1;
+        }
         const bool pinyin_separator = key == '\'' &&
                                       session->schema == "fullPinyin" &&
                                       !session->code.empty();
@@ -850,9 +945,12 @@ int fy_session_select_candidate(fy_session *session, size_t index) {
         return 0;
     }
     const Entry &selected = session->matches[absolute_index];
-    session->engine->user_frequency.record(
-        session->schema == "flypy" ? "flypyShape" : session->schema,
-        lower_ascii(session->code), selected.source_text);
+    if (!session->code.empty() && session->code[0] != '=' &&
+        session->code[0] != ';') {
+        session->engine->user_frequency.record(
+            session->schema == "flypy" ? "flypyShape" : session->schema,
+            lower_ascii(session->code), selected.source_text);
+    }
     session->commit = selected.text;
     session->commit_cursor_back = 0;
     session->previous_literal = 0;

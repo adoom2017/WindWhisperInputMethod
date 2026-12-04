@@ -1349,6 +1349,593 @@ private final class NativeUserFrequency {
     }
 }
 
+private enum DynamicCommandEngine {
+    struct Candidate {
+        let text: String
+        let comment: String
+    }
+
+    private struct MathParser {
+        private let chars: [Character]
+        private var pos = 0
+        private var depth = 0
+        private static let maxDepth = 64
+
+        init(_ expr: String) {
+            self.chars = Array(expr)
+        }
+
+        mutating func evaluate() -> Double? {
+            pos = 0
+            depth = 0
+            guard let val = parseExpression() else { return nil }
+            skipSpaces()
+            guard pos == chars.count, val.isFinite else { return nil }
+            return val
+        }
+
+        private mutating func skipSpaces() {
+            while pos < chars.count, chars[pos] == " " || chars[pos] == "\t" {
+                pos += 1
+            }
+        }
+
+        private mutating func match(_ ch: Character) -> Bool {
+            skipSpaces()
+            if pos < chars.count, chars[pos] == ch {
+                pos += 1
+                return true
+            }
+            return false
+        }
+
+        private mutating func startsModuloOperand() -> Bool {
+            skipSpaces()
+            guard pos < chars.count else { return false }
+            let c = chars[pos]
+            return (c >= "0" && c <= "9") || c == "." || c == "(" || (c.isASCII && c.isLetter)
+        }
+
+        private mutating func startsImplicitMultiply() -> Bool {
+            skipSpaces()
+            guard pos < chars.count else { return false }
+            let c = chars[pos]
+            return c == "(" || (c.isASCII && c.isLetter)
+        }
+
+        private mutating func parseExpression() -> Double? {
+            depth += 1
+            guard depth <= Self.maxDepth else { return nil }
+            defer { depth -= 1 }
+            guard var lhs = parseTerm() else { return nil }
+            while true {
+                if match("+") {
+                    guard let rhs = parseTerm() else { return nil }
+                    lhs += rhs
+                } else if match("-") {
+                    guard let rhs = parseTerm() else { return nil }
+                    lhs -= rhs
+                } else {
+                    break
+                }
+            }
+            return lhs.isFinite ? lhs : nil
+        }
+
+        private mutating func parseTerm() -> Double? {
+            guard var lhs = parseUnary() else { return nil }
+            while true {
+                if match("*") {
+                    guard let rhs = parseUnary() else { return nil }
+                    lhs *= rhs
+                } else if match("/") {
+                    guard let rhs = parseUnary(), rhs != 0 else { return nil }
+                    lhs /= rhs
+                } else if match("%") {
+                    if startsModuloOperand() {
+                        guard let rhs = parseUnary(), rhs != 0 else { return nil }
+                        lhs = lhs.truncatingRemainder(dividingBy: rhs)
+                    } else {
+                        lhs /= 100.0
+                    }
+                } else if startsImplicitMultiply() {
+                    guard let rhs = parseUnary() else { return nil }
+                    lhs *= rhs
+                } else {
+                    break
+                }
+            }
+            return lhs.isFinite ? lhs : nil
+        }
+
+        private mutating func parseUnary() -> Double? {
+            if match("+") { return parseUnary() }
+            if match("-") {
+                guard let val = parseUnary() else { return nil }
+                return -val
+            }
+            return parsePower()
+        }
+
+        private mutating func parsePower() -> Double? {
+            guard var base = parsePostfix() else { return nil }
+            if match("^") {
+                guard let expVal = parseUnary() else { return nil }
+                base = pow(base, expVal)
+                guard base.isFinite else { return nil }
+            }
+            return base
+        }
+
+        private mutating func parsePostfix() -> Double? {
+            guard var val = parsePrimary() else { return nil }
+            while true {
+                skipSpaces()
+                if pos < chars.count, chars[pos] == "%" {
+                    let saved = pos
+                    pos += 1
+                    let binaryMod = startsModuloOperand()
+                    pos = saved
+                    if binaryMod { break }
+                    pos += 1
+                    val /= 100.0
+                } else {
+                    break
+                }
+            }
+            return val
+        }
+
+        private mutating func parsePrimary() -> Double? {
+            skipSpaces()
+            guard pos < chars.count else { return nil }
+            if chars[pos] == "(" {
+                pos += 1
+                guard let val = parseExpression(), match(")") else { return nil }
+                return val
+            }
+            let c = chars[pos]
+            if (c >= "0" && c <= "9") || c == "." {
+                return parseNumber()
+            }
+            if c.isASCII && c.isLetter {
+                return parseIdentifier()
+            }
+            return nil
+        }
+
+        private mutating func parseNumber() -> Double? {
+            skipSpaces()
+            let start = pos
+            if pos + 2 <= chars.count, chars[pos] == "0", chars[pos + 1] == "x" || chars[pos + 1] == "X" {
+                pos += 2
+                let hexStart = pos
+                while pos < chars.count, chars[pos].isHexDigit { pos += 1 }
+                guard pos > hexStart, let v = UInt64(String(chars[hexStart..<pos]), radix: 16) else { return nil }
+                return Double(v)
+            }
+            if pos + 2 <= chars.count, chars[pos] == "0", chars[pos + 1] == "b" || chars[pos + 1] == "B" {
+                pos += 2
+                let binStart = pos
+                while pos < chars.count, chars[pos] == "0" || chars[pos] == "1" { pos += 1 }
+                guard pos > binStart, let v = UInt64(String(chars[binStart..<pos]), radix: 2) else { return nil }
+                return Double(v)
+            }
+            var sawDigit = false
+            while pos < chars.count, chars[pos] >= "0", chars[pos] <= "9" {
+                sawDigit = true
+                pos += 1
+            }
+            if pos < chars.count, chars[pos] == "." {
+                pos += 1
+                while pos < chars.count, chars[pos] >= "0", chars[pos] <= "9" {
+                    sawDigit = true
+                    pos += 1
+                }
+            }
+            guard sawDigit else { return nil }
+            if pos < chars.count, chars[pos] == "e" || chars[pos] == "E" {
+                let expPos = pos
+                pos += 1
+                if pos < chars.count, chars[pos] == "+" || chars[pos] == "-" { pos += 1 }
+                var expDigits = 0
+                while pos < chars.count, chars[pos] >= "0", chars[pos] <= "9" {
+                    pos += 1
+                    expDigits += 1
+                }
+                if expDigits == 0 { pos = expPos }
+            }
+            guard let val = Double(String(chars[start..<pos])), val.isFinite else { return nil }
+            return val
+        }
+
+        private mutating func parseIdentifier() -> Double? {
+            skipSpaces()
+            let start = pos
+            while pos < chars.count, chars[pos].isASCII, chars[pos].isLetter || chars[pos].isNumber {
+                pos += 1
+            }
+            let name = String(chars[start..<pos]).lowercased()
+            if name == "pi" { return Double.pi }
+            if name == "e" { return M_E }
+            guard match("(") else { return nil }
+            var args = [Double]()
+            if !match(")") {
+                while true {
+                    guard let arg = parseExpression() else { return nil }
+                    args.append(arg)
+                    if match(",") { continue }
+                    if match(")") { break }
+                    return nil
+                }
+            }
+            if args.count == 1 {
+                let x = args[0]
+                let res: Double?
+                switch name {
+                case "sqrt": res = x >= 0 ? sqrt(x) : nil
+                case "abs": res = abs(x)
+                case "sin": res = sin(x)
+                case "cos": res = cos(x)
+                case "tan": res = tan(x)
+                case "ln": res = x > 0 ? log(x) : nil
+                case "log": res = x > 0 ? log10(x) : nil
+                case "log2": res = x > 0 ? log2(x) : nil
+                case "exp": res = exp(x)
+                case "floor": res = floor(x)
+                case "ceil": res = ceil(x)
+                case "round": res = Foundation.round(x)
+                default: res = nil
+                }
+                guard let res, res.isFinite else { return nil }
+                return res
+            }
+            if args.count == 2 {
+                let res: Double?
+                switch name {
+                case "pow": res = pow(args[0], args[1])
+                case "max": res = Swift.max(args[0], args[1])
+                case "min": res = Swift.min(args[0], args[1])
+                default: res = nil
+                }
+                guard let res, res.isFinite else { return nil }
+                return res
+            }
+            return nil
+        }
+    }
+
+    static func formatPlainNumber(_ value: Double) -> String {
+        guard value.isFinite else { return "" }
+        let v = abs(value) < 1e-12 ? 0.0 : value
+        let absVal = abs(v)
+        var out: String
+        if absVal >= 1e15 || (absVal > 0 && absVal < 1e-9) {
+            out = String(format: "%.10g", locale: Locale(identifier: "en_US_POSIX"), v)
+        } else {
+            out = String(format: "%.10f", locale: Locale(identifier: "en_US_POSIX"), v)
+            if out.contains(".") {
+                while out.last == "0" { out.removeLast() }
+                if out.last == "." { out.removeLast() }
+            }
+        }
+        return out == "-0" ? "0" : out
+    }
+
+    static func formatGroupedNumber(_ plain: String) -> String? {
+        guard !plain.isEmpty, !plain.contains("e"), !plain.contains("E") else { return nil }
+        let isNeg = plain.hasPrefix("-")
+        let body = isNeg ? String(plain.dropFirst()) : plain
+        let parts = body.split(separator: ".", maxSplits: 1, omittingEmptySubsequences: false)
+        let intPart = String(parts[0])
+        guard intPart.count >= 4 else { return nil }
+        var grouped = ""
+        for (idx, ch) in intPart.enumerated() {
+            if idx > 0 && (intPart.count - idx) % 3 == 0 { grouped.append(",") }
+            grouped.append(ch)
+        }
+        if parts.count == 2 { grouped += "." + parts[1] }
+        return (isNeg ? "-" : "") + grouped
+    }
+
+    static func formatChineseCurrency(_ value: Double) -> String? {
+        guard value.isFinite, value >= 0, value < 1e12 else { return nil }
+        let totalCents = Int64((value * 100.0).rounded())
+        guard totalCents >= 0 else { return nil }
+        if totalCents == 0 { return "零元整" }
+
+        let digits = ["零", "壹", "贰", "叁", "肆", "伍", "陆", "柒", "捌", "玖"]
+        let units = ["", "拾", "佰", "仟"]
+        let sections = ["", "万", "亿"]
+
+        let yuan = totalCents / 100
+        let jiao = Int((totalCents / 10) % 10)
+        let fen = Int(totalCents % 10)
+
+        var out = ""
+        if yuan > 0 {
+            var secs = [Int]()
+            var rem = yuan
+            while rem > 0 {
+                secs.append(Int(rem % 10000))
+                rem /= 10000
+            }
+            var needZero = false
+            for idx in stride(from: secs.count - 1, through: 0, by: -1) {
+                let sec = secs[idx]
+                if sec == 0 {
+                    needZero = true
+                    continue
+                }
+                if needZero || (!out.isEmpty && sec < 1000) {
+                    out += "零"
+                }
+                needZero = false
+                let d = [sec % 10, (sec / 10) % 10, (sec / 100) % 10, (sec / 1000) % 10]
+                var secZero = false
+                for pos in stride(from: 3, through: 0, by: -1) {
+                    if d[pos] == 0 {
+                        if pos < 3 && (pos + 1...3).contains(where: { d[$0] != 0 }) {
+                            secZero = true
+                        }
+                    } else {
+                        if secZero {
+                            out += "零"
+                            secZero = false
+                        }
+                        out += digits[d[pos]] + units[pos]
+                    }
+                }
+                out += sections[idx]
+                if sec % 10 == 0 { needZero = true }
+            }
+            out += "元"
+        }
+
+        if jiao == 0 && fen == 0 {
+            out += "整"
+        } else {
+            if jiao == 0 {
+                if yuan > 0 { out += "零" }
+            } else {
+                out += digits[jiao] + "角"
+            }
+            if fen > 0 {
+                out += digits[fen] + "分"
+            }
+        }
+        return out
+    }
+
+    static func evaluateCalculatorExpression(_ rawExpr: String) -> [Candidate] {
+        let expr = rawExpr.trimmingCharacters(in: .whitespaces)
+        guard !expr.isEmpty else { return [] }
+        var parser = MathParser(expr)
+        guard let value = parser.evaluate() else { return [] }
+        let plain = formatPlainNumber(value)
+        guard !plain.isEmpty else { return [] }
+
+        var out = [Candidate]()
+        var seen = Set<String>()
+        func push(_ text: String?, _ comment: String) {
+            guard let text, !text.isEmpty, seen.insert(text).inserted else { return }
+            out.append(Candidate(text: text, comment: comment))
+        }
+
+        push(plain, "= \(expr)")
+        push("\(expr)=\(plain)", "算式")
+        if abs(value) >= 1000 {
+            push(formatGroupedNumber(plain), "千分位")
+        }
+        if value >= 0 && value < 1e12 {
+            push(formatChineseCurrency(value), "人民币大写")
+        }
+        if value >= 0 && value <= 281474976710655.0 && floor(value) == value {
+            push("0x" + String(UInt64(value), radix: 16, uppercase: true), "十六进制")
+        }
+        return out
+    }
+
+    private static let allCommandNames = [
+        "date", "rq", "time", "sj", "now", "dt", "ts", "week", "xq", "iso",
+        "uuid", "rand", "pwd", "arrow", "jt", "math", "fh", "check", "dg",
+        "num", "help",
+    ]
+
+    static func hasPrefixCommandMatch(_ rawCmd: String) -> Bool {
+        let cmd = rawCmd.lowercased()
+        if cmd.isEmpty { return true }
+        return allCommandNames.contains { $0.hasPrefix(cmd) }
+    }
+
+    static func evaluatePrefixCommand(
+        _ rawCmd: String,
+        asciiPunct: Bool,
+        fullShape: Bool,
+        now: Date = Date()
+    ) -> [Candidate] {
+        let cal = Calendar(identifier: .gregorian)
+        let c = cal.dateComponents([.year, .month, .day, .hour, .minute, .second, .weekday, .yearForWeekOfYear, .weekOfYear], from: now)
+        let y = c.year ?? 2026, m = c.month ?? 1, d = c.day ?? 1
+        let hh = c.hour ?? 0, mm = c.minute ?? 0, ss = c.second ?? 0
+        let wday = ((c.weekday ?? 1) - 1) % 7
+
+        let posix = Locale(identifier: "en_US_POSIX")
+        let dateDash = String(format: "%04d-%02d-%02d", locale: posix, y, m, d)
+        let dateSlash = String(format: "%04d/%02d/%02d", locale: posix, y, m, d)
+        let dateZh = String(format: "%04d年%02d月%02d日", locale: posix, y, m, d)
+        let dateCompact = String(format: "%04d%02d%02d", locale: posix, y, m, d)
+        let timeFull = String(format: "%02d:%02d:%02d", locale: posix, hh, mm, ss)
+        let timeShort = String(format: "%02d:%02d", locale: posix, hh, mm)
+        let timeZh = String(format: "%02d时%02d分%02d秒", locale: posix, hh, mm, ss)
+        let fileTs = "\(dateCompact)_\(String(format: "%02d%02d%02d", locale: posix, hh, mm, ss))"
+
+        let tzSec = TimeZone.current.secondsFromGMT(for: now)
+        let tzSign = tzSec >= 0 ? "+" : "-"
+        let tzAbs = abs(tzSec) / 60
+        let tzStr = String(format: "%@%02d:%02d", locale: posix, tzSign, tzAbs / 60, tzAbs % 60)
+        let isoLocal = "\(dateDash)T\(timeFull)\(tzStr)"
+
+        var utcCal = Calendar(identifier: .gregorian)
+        utcCal.timeZone = TimeZone(secondsFromGMT: 0) ?? .gmt
+        let uc = utcCal.dateComponents([.year, .month, .day, .hour, .minute, .second], from: now)
+        let isoUtc = String(format: "%04d-%02d-%02dT%02d:%02d:%02dZ", locale: posix,
+                            uc.year ?? y, uc.month ?? m, uc.day ?? d,
+                            uc.hour ?? hh, uc.minute ?? mm, uc.second ?? ss)
+
+        let unixSec = Int64(now.timeIntervalSince1970)
+        let unixMs = Int64(now.timeIntervalSince1970 * 1000.0)
+        let weeksZh = ["星期日", "星期一", "星期二", "星期三", "星期四", "星期五", "星期六"]
+        let weeksShort = ["周日", "周一", "周二", "周三", "周四", "周五", "周六"]
+        let weeksEn = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"]
+        let isoWeek = String(format: "%04d-W%02d", locale: posix, c.yearForWeekOfYear ?? y, c.weekOfYear ?? 1)
+
+        func randomChars(_ alphabet: String, count: Int) -> String {
+            let pool = Array(alphabet)
+            return String((0..<count).compactMap { _ in pool.randomElement() })
+        }
+
+        func forCommand(_ name: String) -> [Candidate] {
+            switch name {
+            case "date", "rq":
+                return [
+                    Candidate(text: dateDash, comment: "ISO 日期"),
+                    Candidate(text: dateSlash, comment: "斜杠日期"),
+                    Candidate(text: dateZh, comment: "中文日期"),
+                    Candidate(text: dateCompact, comment: "紧凑日期"),
+                ]
+            case "time", "sj":
+                return [
+                    Candidate(text: timeFull, comment: "24小时制"),
+                    Candidate(text: timeShort, comment: "时:分"),
+                    Candidate(text: timeZh, comment: "中文时间"),
+                ]
+            case "now", "dt":
+                return [
+                    Candidate(text: "\(dateDash) \(timeFull)", comment: "日期时间"),
+                    Candidate(text: isoLocal, comment: "ISO 8601"),
+                    Candidate(text: isoUtc, comment: "UTC ISO"),
+                    Candidate(text: fileTs, comment: "文件名时间戳"),
+                ]
+            case "ts":
+                return [
+                    Candidate(text: "\(unixSec)", comment: "秒级 Unix"),
+                    Candidate(text: "\(unixMs)", comment: "毫秒级 Unix"),
+                ]
+            case "week", "xq":
+                return [
+                    Candidate(text: weeksZh[wday], comment: "星期"),
+                    Candidate(text: weeksShort[wday], comment: "简称"),
+                    Candidate(text: weeksEn[wday], comment: "English"),
+                    Candidate(text: isoWeek, comment: "ISO 周数"),
+                ]
+            case "iso":
+                return [
+                    Candidate(text: isoLocal, comment: "本地 ISO 8601"),
+                    Candidate(text: isoUtc, comment: "UTC ISO 8601"),
+                ]
+            case "uuid":
+                let lower = UUID().uuidString.lowercased()
+                return [
+                    Candidate(text: lower, comment: "UUID v4 小写"),
+                    Candidate(text: lower.uppercased(), comment: "UUID v4 大写"),
+                    Candidate(text: lower.replacingOccurrences(of: "-", with: ""), comment: "无连字符"),
+                ]
+            case "rand":
+                return [
+                    Candidate(text: randomChars("0123456789", count: 6), comment: "6位随机数字"),
+                    Candidate(text: "\(Int.random(in: 0...99))", comment: "0-99 随机数"),
+                    Candidate(text: randomChars("0123456789abcdef", count: 8), comment: "8位 Hex"),
+                    Candidate(text: randomChars("0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz", count: 16), comment: "16位随机串"),
+                ]
+            case "pwd":
+                let strong = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz!@#$%^&*-_+="
+                let alnum = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz"
+                return [
+                    Candidate(text: randomChars(strong, count: 16), comment: "16位强密码"),
+                    Candidate(text: randomChars(strong, count: 24), comment: "24位强密码"),
+                    Candidate(text: randomChars(alnum, count: 12), comment: "12位字母数字"),
+                ]
+            case "arrow", "jt":
+                return [
+                    Candidate(text: "→", comment: "右箭头"), Candidate(text: "←", comment: "左箭头"),
+                    Candidate(text: "↑", comment: "上箭头"), Candidate(text: "↓", comment: "下箭头"),
+                    Candidate(text: "↔", comment: "双向"), Candidate(text: "⇒", comment: "推导"),
+                    Candidate(text: "⇐", comment: "反向推导"), Candidate(text: "⇔", comment: "等价"),
+                ]
+            case "math", "fh":
+                return [
+                    Candidate(text: "×", comment: "乘"), Candidate(text: "÷", comment: "除"),
+                    Candidate(text: "±", comment: "正负"), Candidate(text: "≠", comment: "不等"),
+                    Candidate(text: "≤", comment: "小于等于"), Candidate(text: "≥", comment: "大于等于"),
+                    Candidate(text: "≈", comment: "约等"), Candidate(text: "∞", comment: "无穷"),
+                    Candidate(text: "√", comment: "根号"), Candidate(text: "π", comment: "圆周率"),
+                ]
+            case "check", "dg":
+                return [
+                    Candidate(text: "✅", comment: "通过"), Candidate(text: "❌", comment: "拒绝"),
+                    Candidate(text: "⚠️", comment: "警告"), Candidate(text: "✓", comment: "对勾"),
+                    Candidate(text: "✗", comment: "叉号"), Candidate(text: "★", comment: "实星"),
+                    Candidate(text: "☆", comment: "空星"), Candidate(text: "•", comment: "圆点"),
+                ]
+            case "num":
+                return [
+                    Candidate(text: "①", comment: "1"), Candidate(text: "②", comment: "2"),
+                    Candidate(text: "③", comment: "3"), Candidate(text: "④", comment: "4"),
+                    Candidate(text: "⑤", comment: "5"), Candidate(text: "⑥", comment: "6"),
+                    Candidate(text: "⑦", comment: "7"), Candidate(text: "⑧", comment: "8"),
+                    Candidate(text: "⑨", comment: "9"), Candidate(text: "⑩", comment: "10"),
+                ]
+            case "help":
+                return [
+                    Candidate(text: "=1024*16", comment: "实时计算器"),
+                    Candidate(text: ";date", comment: "当前日期"),
+                    Candidate(text: ";time", comment: "当前时间"),
+                    Candidate(text: ";now", comment: "日期时间"),
+                    Candidate(text: ";ts", comment: "Unix 时间戳"),
+                    Candidate(text: ";week", comment: "星期与周数"),
+                    Candidate(text: ";uuid", comment: "随机 UUID"),
+                    Candidate(text: ";rand", comment: "随机数/串"),
+                    Candidate(text: ";pwd", comment: "随机密码"),
+                    Candidate(text: ";arrow", comment: "箭头符号"),
+                    Candidate(text: ";math", comment: "数学符号"),
+                    Candidate(text: ";check", comment: "勾选/状态符号"),
+                    Candidate(text: ";num", comment: "带圈数字 ①-⑩"),
+                ]
+            default:
+                return []
+            }
+        }
+
+        let cmd = rawCmd.lowercased()
+        if cmd.isEmpty {
+            let semicolon = (asciiPunct && !fullShape) ? ";" : "；"
+            return [
+                Candidate(text: semicolon, comment: "分号 (输入 ;date ;ts ;uuid ;help)"),
+                Candidate(text: dateDash, comment: ";date 日期"),
+                Candidate(text: "\(unixSec)", comment: ";ts 时间戳"),
+                Candidate(text: UUID().uuidString.lowercased(), comment: ";uuid"),
+                Candidate(text: timeFull, comment: ";time 时间"),
+            ]
+        }
+
+        let exact = forCommand(cmd)
+        if !exact.isEmpty { return exact }
+
+        let ordered = [
+            "date", "time", "now", "ts", "week", "iso", "uuid", "rand", "pwd",
+            "arrow", "math", "check", "num", "help", "rq", "sj", "dt", "xq", "jt", "fh", "dg",
+        ]
+        var out = [Candidate]()
+        var seen = Set<String>()
+        for name in ordered where name.hasPrefix(cmd) {
+            guard let first = forCommand(name).first, seen.insert(first.text).inserted else { continue }
+            out.append(Candidate(text: first.text, comment: ";\(name) \(first.comment)"))
+        }
+        return out
+    }
+}
+
 final class InputService: @unchecked Sendable {
     let paths: InputServicePaths
     let version = "native-1.0"
@@ -1544,6 +2131,8 @@ final class InputSession: @unchecked Sendable {
         }
         if options["ascii_mode"] == true { return false }
 
+        let isCalcMode = buffer.first == "="
+        let isCmdMode = buffer.first == ";"
         switch keyCode {
         case Key.backspace:
             if let markerOffset = reverseLookupMarkerOffset, buffer.count == markerOffset {
@@ -1561,6 +2150,10 @@ final class InputSession: @unchecked Sendable {
             return true
         case Key.return:
             guard !buffer.isEmpty else { return false }
+            if (isCalcMode || isCmdMode), !candidates.isEmpty {
+                commitSelectedCandidate()
+                return true
+            }
             pendingCommit = buffer
             clearComposition(keepingCommit: true)
             return true
@@ -1586,14 +2179,48 @@ final class InputSession: @unchecked Sendable {
             break
         }
 
-        if keyCode == 0x2D, page(up: true) { return true }
-        if keyCode == 0x3D, page(up: false) { return true }
+        if !isCalcMode {
+            if keyCode == 0x2D, page(up: true) { return true }
+            if keyCode == 0x3D, page(up: false) { return true }
+        }
 
-        if keyCode >= 0x31, keyCode <= 0x39, !buffer.isEmpty {
+        if keyCode >= 0x31, keyCode <= 0x39, !buffer.isEmpty, !isCalcMode {
             return selectCandidate(at: Int(keyCode - 0x31))
         }
         if let scalar = UnicodeScalar(UInt32(bitPattern: keyCode)) {
             let character = Character(scalar)
+            if buffer.isEmpty, character == "=" || character == ";" {
+                buffer.append(character)
+                updateCandidates()
+                return true
+            }
+            if isCalcMode {
+                if character == "=" {
+                    if buffer.count == 1 {
+                        let eq = options["full_shape"] == true ? "＝" : "="
+                        pendingCommit = eq + eq
+                        clearComposition(keepingCommit: true)
+                        return true
+                    }
+                    if !candidates.isEmpty {
+                        commitSelectedCandidate()
+                    } else {
+                        pendingCommit = buffer
+                        clearComposition(keepingCommit: true)
+                    }
+                    return true
+                }
+                let isCalcChar = (character >= "0" && character <= "9") ||
+                    character == "." || character == "+" || character == "-" ||
+                    character == "*" || character == "/" || character == "%" ||
+                    character == "^" || character == "(" || character == ")" ||
+                    character == "," || (character.isASCII && character.isLetter)
+                if isCalcChar {
+                    buffer.append(character)
+                    updateCandidates()
+                    return true
+                }
+            }
             if character == "~", schema == .flypy {
                 guard !buffer.isEmpty, !candidates.isEmpty else { return false }
                 if reverseLookupMarkerOffset == nil {
@@ -1606,6 +2233,27 @@ final class InputSession: @unchecked Sendable {
             }
             if character.isASCII, character.isLetter {
                 let shifted = modifierMask & InputEngineModifierMask.shift != 0
+                if isCmdMode {
+                    let candidateCmd = String(buffer.dropFirst()) + String(character).lowercased()
+                    if !shifted, DynamicCommandEngine.hasPrefixCommandMatch(candidateCmd) {
+                        buffer.append(Character(String(character).lowercased()))
+                        updateCandidates()
+                        return true
+                    }
+                    let semicolon = (options["ascii_punct"] == true && options["full_shape"] != true) ? ";" : "；"
+                    pendingCommit = semicolon
+                    clearComposition(keepingCommit: true)
+                    if shifted {
+                        pendingCommit = semicolon + String(character).uppercased()
+                        return true
+                    }
+                    buffer = candidateCmd
+                    updateCandidates()
+                    if schema == .flypy, buffer.count >= 4, candidates.count == 1, !hasMoreCandidates {
+                        commitSelectedCandidate()
+                    }
+                    return true
+                }
                 if shifted {
                     let uppercase = String(character).uppercased()
                     if !buffer.isEmpty {
@@ -1826,6 +2474,31 @@ final class InputSession: @unchecked Sendable {
             pageNumber = 0
             return
         }
+        if buffer.first == "=" {
+            if buffer.count == 1 {
+                let eq = options["full_shape"] == true ? "＝" : "="
+                candidates = [SessionCandidate(text: eq, sourceText: eq, comment: "计算器 例: =1024*16")]
+            } else {
+                candidates = DynamicCommandEngine.evaluateCalculatorExpression(String(buffer.dropFirst())).map {
+                    SessionCandidate(text: $0.text, sourceText: $0.text, comment: $0.comment)
+                }
+            }
+            highlightedIndex = 0
+            pageNumber = 0
+            return
+        }
+        if buffer.first == ";" {
+            candidates = DynamicCommandEngine.evaluatePrefixCommand(
+                String(buffer.dropFirst()),
+                asciiPunct: options["ascii_punct"] == true,
+                fullShape: options["full_shape"] == true
+            ).map {
+                SessionCandidate(text: $0.text, sourceText: $0.text, comment: $0.comment)
+            }
+            highlightedIndex = 0
+            pageNumber = 0
+            return
+        }
         let frequencies = service.userFrequency.frequencies(schema: schema, code: learningCode)
         if let limit = service.candidateLimit {
             var seen = Set<String>()
@@ -1896,7 +2569,8 @@ final class InputSession: @unchecked Sendable {
     }
 
     private func commitSelectedCandidate(suffix: String = "", cursorBack: Int = 0) {
-        if candidates.indices.contains(highlightedIndex) {
+        if candidates.indices.contains(highlightedIndex),
+           buffer.first != "=", buffer.first != ";" {
             service.userFrequency.record(schema: schema, code: learningCode,
                                          text: candidates[highlightedIndex].sourceText)
         }
