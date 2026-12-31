@@ -565,7 +565,6 @@ private final class CandidatePreviewContainerView: NSView {
 
 private struct FengYuPreferencesView: View {
     @ObservedObject var model: FengYuPreferencesModel
-    @FocusState private var focusedRuleID: UUID?
 
     var body: some View {
         VStack(spacing: 0) {
@@ -576,7 +575,7 @@ private struct FengYuPreferencesView: View {
             }
             .pickerStyle(.segmented)
             .labelsHidden()
-            .frame(maxWidth: 460)
+            .fixedSize()
             .padding(.horizontal, 16)
             .padding(.vertical, 12)
 
@@ -584,126 +583,97 @@ private struct FengYuPreferencesView: View {
 
             switch model.selectedTab {
             case .input:
-                inputTab
+                InputPreferencesTab(model: model)
             case .appearance:
-                appearanceTab
+                AppearancePreferencesTab(model: model)
             case .appRules:
-                appRulesTab
+                AppRulesPreferencesTab(model: model)
             case .sync:
-                syncTab
+                SyncPreferencesTab(model: model)
             }
         }
-        .frame(minWidth: 640, idealWidth: 700, minHeight: 500, idealHeight: 560)
+        .frame(minWidth: 620, idealWidth: 680, minHeight: 500, idealHeight: 580)
     }
+}
 
-    private var inputTab: some View {
+private struct InputPreferencesTab: View {
+    @ObservedObject var model: FengYuPreferencesModel
+
+    var body: some View {
         VStack(spacing: 0) {
-            ScrollView {
-                VStack(alignment: .leading, spacing: 16) {
-                    GroupBox("输入方案") {
-                        VStack(alignment: .leading, spacing: 12) {
-                            HStack {
-                                Text("输入方案")
-                                    .frame(width: 92, alignment: .trailing)
-                                Picker("", selection: schemaBinding) {
-                                    ForEach(FengYuSchema.allCases, id: \.self) { schema in
-                                        Text(schema.displayName).tag(schema)
-                                    }
-                                }
-                                .pickerStyle(.segmented)
-                                .labelsHidden()
-                                .frame(maxWidth: 320)
-                                Spacer()
-                            }
-
-                            HStack {
-                                Text("中文简繁")
-                                    .frame(width: 92, alignment: .trailing)
-                                Picker("", selection: simplifiedChineseBinding) {
-                                    Text("简体中文").tag(true)
-                                    Text("繁体中文").tag(false)
-                                }
-                                .pickerStyle(.segmented)
-                                .labelsHidden()
-                                .frame(maxWidth: 220)
-                                Spacer()
-                            }
-
-                            HStack {
-                                Text("字符宽度")
-                                    .frame(width: 92, alignment: .trailing)
-                                Picker("", selection: fullWidthBinding) {
-                                    Text("半角").tag(false)
-                                    Text("全角").tag(true)
-                                }
-                                .pickerStyle(.segmented)
-                                .labelsHidden()
-                                .frame(maxWidth: 220)
-                                Spacer()
+            Form {
+                Section("输入方案") {
+                    LabeledContent("输入方案") {
+                        Picker("", selection: schemaBinding) {
+                            ForEach(FengYuSchema.allCases, id: \.self) { schema in
+                                Text(schema.displayName).tag(schema)
                             }
                         }
-                        .padding(10)
+                        .pickerStyle(.segmented)
+                        .labelsHidden()
+                        .fixedSize()
                     }
 
-                    GroupBox("标点与符号") {
-                        VStack(alignment: .leading, spacing: 12) {
-                            HStack {
-                                Text("标点模式")
-                                    .frame(width: 92, alignment: .trailing)
-                                Picker("", selection: asciiPunctuationBinding) {
-                                    Text("中文标点").tag(false)
-                                    Text("英文标点").tag(true)
-                                }
-                                .pickerStyle(.segmented)
-                                .labelsHidden()
-                                .frame(maxWidth: 220)
-                                Spacer()
-                            }
-
-                            VStack(alignment: .leading, spacing: 4) {
-                                Toggle("成对符号自动补全", isOn: autoPairBinding)
-                                Text("开启后，在中文模式下输入 \"、'、(、[、< 将自动成对输出“”、‘’、（）、【】、《》，并将光标移至符号中间。")
-                                    .font(.caption)
-                                    .foregroundStyle(.secondary)
-                            }
-                            .padding(.leading, 100)
-
-                            Divider()
-
-                            VStack(alignment: .leading, spacing: 8) {
-                                Text("中文标点映射")
-                                    .font(.subheadline.weight(.medium))
-
-                                LazyVGrid(
-                                    columns: [
-                                        GridItem(.flexible(), alignment: .leading),
-                                        GridItem(.flexible(), alignment: .leading),
-                                    ],
-                                    alignment: .leading,
-                                    spacing: 8
-                                ) {
-                                    ForEach(PunctuationConversion.allCases, id: \.self) { conversion in
-                                        Toggle(
-                                            conversion.displayName,
-                                            isOn: punctuationBinding(for: conversion)
-                                        )
-                                    }
-                                }
-                                .disabled(model.settings.usesASCIIPunctuation)
-
-                                if model.settings.usesASCIIPunctuation {
-                                    Text("切换为“中文标点”后可自定义各项中文标点映射。")
-                                        .font(.caption)
-                                        .foregroundStyle(.secondary)
-                                }
-                            }
-                            .padding(.leading, 100)
+                    LabeledContent("中文简繁") {
+                        Picker("", selection: simplifiedChineseBinding) {
+                            Text("简体中文").tag(true)
+                            Text("繁体中文").tag(false)
                         }
-                        .padding(10)
+                        .pickerStyle(.segmented)
+                        .labelsHidden()
+                        .fixedSize()
+                    }
+
+                    LabeledContent("字符宽度") {
+                        Picker("", selection: fullWidthBinding) {
+                            Text("半角").tag(false)
+                            Text("全角").tag(true)
+                        }
+                        .pickerStyle(.segmented)
+                        .labelsHidden()
+                        .fixedSize()
                     }
                 }
-                .padding(16)
+
+                Section("标点与符号") {
+                    LabeledContent("标点模式") {
+                        Picker("", selection: asciiPunctuationBinding) {
+                            Text("中文标点").tag(false)
+                            Text("英文标点").tag(true)
+                        }
+                        .pickerStyle(.segmented)
+                        .labelsHidden()
+                        .fixedSize()
+                    }
+
+                    Toggle(isOn: autoPairBinding) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("成对符号自动补全")
+                            Text("开启后，在中文模式下输入 \"、'、(、[、< 将自动成对输出“”、‘’、（）、【】、《》，并将光标移至符号中间。")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                    .toggleStyle(.switch)
+                }
+
+                Section {
+                    ForEach(PunctuationConversion.allCases, id: \.self) { conversion in
+                        Toggle(conversion.displayName, isOn: punctuationBinding(for: conversion))
+                            .toggleStyle(.switch)
+                    }
+                    .disabled(model.settings.usesASCIIPunctuation)
+                } header: {
+                    Text("中文标点映射")
+                } footer: {
+                    Text(
+                        model.settings.usesASCIIPunctuation
+                            ? "切换为“中文标点”后可自定义各项中文标点映射。"
+                            : "在中文标点模式下，按对应按键时自动转换为中文标点。"
+                    )
+                }
             }
+            .formStyle(.grouped)
 
             Divider()
 
@@ -721,147 +691,167 @@ private struct FengYuPreferencesView: View {
         }
     }
 
-    private var appearanceTab: some View {
-        VStack(spacing: 0) {
-            ScrollView {
-                VStack(alignment: .leading, spacing: 16) {
-                    VStack(alignment: .leading, spacing: 6) {
-                        Text("实时预览")
-                            .font(.headline)
-                        CandidatePreviewRepresentable(settings: model.settings)
-                            .frame(maxWidth: .infinity)
-                            .frame(minHeight: model.settings.candidateOrientation == .vertical ? 176 : 64)
-                            .background(
-                                RoundedRectangle(cornerRadius: 8, style: .continuous)
-                                    .fill(Color(nsColor: .controlBackgroundColor))
-                            )
-                            .overlay(
-                                RoundedRectangle(cornerRadius: 8, style: .continuous)
-                                    .stroke(Color(nsColor: .separatorColor), lineWidth: 1)
-                            )
-                    }
+    private var schemaBinding: Binding<FengYuSchema> {
+        Binding(
+            get: { model.settings.schema },
+            set: { value in model.updateSettings { $0.schema = value } }
+        )
+    }
 
-                    GroupBox("候选窗布局") {
-                        VStack(alignment: .leading, spacing: 12) {
-                            HStack {
-                                Text("候选排列")
-                                    .frame(width: 92, alignment: .trailing)
-                                Picker("", selection: orientationBinding) {
-                                    ForEach(CandidateOrientation.allCases, id: \.self) { value in
-                                        Text(value.displayName).tag(value)
-                                    }
-                                }
-                                .pickerStyle(.segmented)
-                                .labelsHidden()
-                                .frame(maxWidth: 200)
-                                Spacer()
-                            }
+    private var simplifiedChineseBinding: Binding<Bool> {
+        Binding(
+            get: { model.settings.usesSimplifiedChinese },
+            set: { value in model.updateSettings { $0.usesSimplifiedChinese = value } }
+        )
+    }
 
-                            HStack {
-                                Text("候选主题")
-                                    .frame(width: 92, alignment: .trailing)
-                                Picker("", selection: colorSchemeBinding) {
-                                    ForEach(CandidateColorScheme.allCases, id: \.self) { value in
-                                        Text(value.displayName).tag(value)
-                                    }
-                                }
-                                .pickerStyle(.segmented)
-                                .labelsHidden()
-                                .frame(maxWidth: 260)
-                                Spacer()
-                            }
+    private var fullWidthBinding: Binding<Bool> {
+        Binding(
+            get: { model.settings.usesFullWidth },
+            set: { value in model.updateSettings { $0.usesFullWidth = value } }
+        )
+    }
 
-                            HStack {
-                                Text("布局密度")
-                                    .frame(width: 92, alignment: .trailing)
-                                Picker("", selection: densityBinding) {
-                                    ForEach(CandidateLayoutDensity.allCases, id: \.self) { value in
-                                        Text(value.displayName).tag(value)
-                                    }
-                                }
-                                .pickerStyle(.segmented)
-                                .labelsHidden()
-                                .frame(maxWidth: 260)
-                                Spacer()
-                            }
+    private var asciiPunctuationBinding: Binding<Bool> {
+        Binding(
+            get: { model.settings.usesASCIIPunctuation },
+            set: { value in model.updateSettings { $0.usesASCIIPunctuation = value } }
+        )
+    }
 
-                            HStack {
-                                Text("窗口圆角")
-                                    .frame(width: 92, alignment: .trailing)
-                                Slider(
-                                    value: cornerRadiusBinding,
-                                    in: Double(FengYuSettingsSnapshot.cornerRadiusRange.lowerBound)...Double(FengYuSettingsSnapshot.cornerRadiusRange.upperBound),
-                                    step: 1
-                                )
-                                .frame(maxWidth: 220)
-                                Text("\(model.settings.candidateCornerRadius) pt")
-                                    .monospacedDigit()
-                                    .foregroundStyle(.secondary)
-                                    .frame(width: 44, alignment: .trailing)
-                                Spacer()
-                            }
+    private var autoPairBinding: Binding<Bool> {
+        Binding(
+            get: { model.settings.autoPairPunctuation },
+            set: { value in model.updateSettings { $0.autoPairPunctuation = value } }
+        )
+    }
 
-                            HStack {
-                                Text("窗口边距")
-                                    .frame(width: 92, alignment: .trailing)
-                                Slider(
-                                    value: paddingBinding,
-                                    in: Double(FengYuSettingsSnapshot.paddingRange.lowerBound)...Double(FengYuSettingsSnapshot.paddingRange.upperBound),
-                                    step: 1
-                                )
-                                .frame(maxWidth: 220)
-                                Text("\(model.settings.candidatePadding) pt")
-                                    .monospacedDigit()
-                                    .foregroundStyle(.secondary)
-                                    .frame(width: 44, alignment: .trailing)
-                                Spacer()
-                            }
-                        }
-                        .padding(10)
-                    }
-
-                    GroupBox("字体") {
-                        VStack(alignment: .leading, spacing: 12) {
-                            HStack {
-                                Text("中文字体")
-                                    .frame(width: 92, alignment: .trailing)
-                                Picker("", selection: chineseFontBinding) {
-                                    Text("跟随系统").tag("")
-                                    Divider()
-                                    ForEach(model.chineseFontChoices, id: \.self) { family in
-                                        Text(family).tag(family)
-                                    }
-                                }
-                                .labelsHidden()
-                                .frame(maxWidth: 260)
-                                Spacer()
-                            }
-
-                            HStack {
-                                Text("英文字体")
-                                    .frame(width: 92, alignment: .trailing)
-                                Picker("", selection: englishFontBinding) {
-                                    Text("跟随系统").tag("")
-                                    Divider()
-                                    ForEach(model.englishFontChoices, id: \.self) { family in
-                                        Text(family).tag(family)
-                                    }
-                                }
-                                .labelsHidden()
-                                .frame(maxWidth: 260)
-                                Spacer()
-                            }
-
-                            Text("候选词、注释与序号会自动按字符类型分别采用中文字体与英文字体，并保持排版与渲染一致。")
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                                .padding(.leading, 100)
-                        }
-                        .padding(10)
+    private func punctuationBinding(for conversion: PunctuationConversion) -> Binding<Bool> {
+        Binding(
+            get: { model.settings.punctuationConversions.contains(conversion) },
+            set: { enabled in
+                model.updateSettings {
+                    if enabled {
+                        $0.punctuationConversions.insert(conversion)
+                    } else {
+                        $0.punctuationConversions.remove(conversion)
                     }
                 }
-                .padding(16)
             }
+        )
+    }
+}
+
+private struct AppearancePreferencesTab: View {
+    @ObservedObject var model: FengYuPreferencesModel
+
+    var body: some View {
+        VStack(spacing: 0) {
+            Form {
+                Section("实时预览") {
+                    CandidatePreviewRepresentable(settings: model.settings)
+                        .frame(maxWidth: .infinity)
+                        .frame(minHeight: model.settings.candidateOrientation == .vertical ? 176 : 64)
+                }
+
+                Section("候选窗布局") {
+                    LabeledContent("候选排列") {
+                        Picker("", selection: orientationBinding) {
+                            ForEach(CandidateOrientation.allCases, id: \.self) { value in
+                                Text(value.displayName).tag(value)
+                            }
+                        }
+                        .pickerStyle(.segmented)
+                        .labelsHidden()
+                        .fixedSize()
+                    }
+
+                    LabeledContent("候选主题") {
+                        Picker("", selection: colorSchemeBinding) {
+                            ForEach(CandidateColorScheme.allCases, id: \.self) { value in
+                                Text(value.displayName).tag(value)
+                            }
+                        }
+                        .pickerStyle(.segmented)
+                        .labelsHidden()
+                        .fixedSize()
+                    }
+
+                    LabeledContent("布局密度") {
+                        Picker("", selection: densityBinding) {
+                            ForEach(CandidateLayoutDensity.allCases, id: \.self) { value in
+                                Text(value.displayName).tag(value)
+                            }
+                        }
+                        .pickerStyle(.segmented)
+                        .labelsHidden()
+                        .fixedSize()
+                    }
+
+                    LabeledContent("窗口圆角") {
+                        HStack(spacing: 10) {
+                            Slider(
+                                value: cornerRadiusBinding,
+                                in: Double(FengYuSettingsSnapshot.cornerRadiusRange.lowerBound)...Double(FengYuSettingsSnapshot.cornerRadiusRange.upperBound),
+                                step: 1
+                            )
+                            .frame(width: 180)
+                            Text("\(model.settings.candidateCornerRadius) pt")
+                                .monospacedDigit()
+                                .foregroundStyle(.secondary)
+                                .frame(width: 38, alignment: .trailing)
+                        }
+                    }
+
+                    LabeledContent("窗口边距") {
+                        HStack(spacing: 10) {
+                            Slider(
+                                value: paddingBinding,
+                                in: Double(FengYuSettingsSnapshot.paddingRange.lowerBound)...Double(FengYuSettingsSnapshot.paddingRange.upperBound),
+                                step: 1
+                            )
+                            .frame(width: 180)
+                            Text("\(model.settings.candidatePadding) pt")
+                                .monospacedDigit()
+                                .foregroundStyle(.secondary)
+                                .frame(width: 38, alignment: .trailing)
+                        }
+                    }
+                }
+
+                Section {
+                    LabeledContent("中文字体") {
+                        Picker("", selection: chineseFontBinding) {
+                            Text("跟随系统").tag("")
+                            Divider()
+                            ForEach(model.chineseFontChoices, id: \.self) { family in
+                                Text(family).tag(family)
+                            }
+                        }
+                        .labelsHidden()
+                        .pickerStyle(.menu)
+                        .frame(width: 220)
+                    }
+
+                    LabeledContent("英文字体") {
+                        Picker("", selection: englishFontBinding) {
+                            Text("跟随系统").tag("")
+                            Divider()
+                            ForEach(model.englishFontChoices, id: \.self) { family in
+                                Text(family).tag(family)
+                            }
+                        }
+                        .labelsHidden()
+                        .pickerStyle(.menu)
+                        .frame(width: 220)
+                    }
+                } header: {
+                    Text("字体")
+                } footer: {
+                    Text("候选词、注释与序号会自动按字符类型分别采用中文字体与英文字体，并保持排版与渲染一致。")
+                }
+            }
+            .formStyle(.grouped)
 
             Divider()
 
@@ -879,28 +869,88 @@ private struct FengYuPreferencesView: View {
         }
     }
 
-    private var appRulesTab: some View {
+    private var orientationBinding: Binding<CandidateOrientation> {
+        Binding(
+            get: { model.settings.candidateOrientation },
+            set: { value in model.updateSettings { $0.candidateOrientation = value } }
+        )
+    }
+
+    private var colorSchemeBinding: Binding<CandidateColorScheme> {
+        Binding(
+            get: { model.settings.colorScheme },
+            set: { value in model.updateSettings { $0.colorScheme = value } }
+        )
+    }
+
+    private var densityBinding: Binding<CandidateLayoutDensity> {
+        Binding(
+            get: { model.settings.candidateLayoutDensity },
+            set: { value in model.updateSettings { $0.candidateLayoutDensity = value } }
+        )
+    }
+
+    private var cornerRadiusBinding: Binding<Double> {
+        Binding(
+            get: { Double(model.settings.candidateCornerRadius) },
+            set: { value in model.updateSettings { $0.candidateCornerRadius = Int(value.rounded()) } }
+        )
+    }
+
+    private var paddingBinding: Binding<Double> {
+        Binding(
+            get: { Double(model.settings.candidatePadding) },
+            set: { value in model.updateSettings { $0.candidatePadding = Int(value.rounded()) } }
+        )
+    }
+
+    private var chineseFontBinding: Binding<String> {
+        Binding(
+            get: { model.settings.chineseFontName },
+            set: { value in model.updateSettings { $0.chineseFontName = value } }
+        )
+    }
+
+    private var englishFontBinding: Binding<String> {
+        Binding(
+            get: { model.settings.englishFontName },
+            set: { value in model.updateSettings { $0.englishFontName = value } }
+        )
+    }
+}
+
+private struct AppRulesPreferencesTab: View {
+    @ObservedObject var model: FengYuPreferencesModel
+    @FocusState private var focusedRuleID: UUID?
+
+    var body: some View {
         VStack(spacing: 0) {
-            VStack(alignment: .leading, spacing: 6) {
-                Toggle("按应用记忆上次中英状态", isOn: rememberAppModeBinding)
-                Text("开启时，切换回某个应用会自动恢复上次在该应用中使用的中/英状态（首次访问按下方规则）；关闭时，每次切换均按下方规则应用。")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
+            VStack(alignment: .leading, spacing: 10) {
+                Toggle(isOn: rememberAppModeBinding) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("按应用记忆上次中英状态")
+                        Text("开启时，切换回某个应用会自动恢复上次在该应用中使用的中/英状态（首次访问按下方规则）；关闭时，每次切换均按下方规则应用。")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                .toggleStyle(.switch)
 
                 if let activeBundleID = model.activeAppBundleIdentifier {
                     let activeRule = model.activeAppEffectiveRule
+                    Divider()
                     HStack(spacing: 8) {
                         Text("当前应用：\(model.activeAppDisplayName ?? activeBundleID)")
                             .font(.callout)
                             .foregroundStyle(.secondary)
                         Spacer()
-                        currentAppRuleButton(
+                        CurrentAppRuleButton(
                             title: "默认中文",
                             isActive: activeRule == .chinese
                         ) {
                             model.applyCurrentAppRule(.chinese)
                         }
-                        currentAppRuleButton(
+                        CurrentAppRuleButton(
                             title: "默认英文",
                             isActive: activeRule == .english
                         ) {
@@ -912,10 +962,17 @@ private struct FengYuPreferencesView: View {
                         .buttonStyle(.bordered)
                         .disabled(activeRule == nil)
                     }
-                    .padding(.top, 4)
                 }
             }
-            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(12)
+            .background(
+                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                    .fill(Color(nsColor: .controlBackgroundColor))
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                    .stroke(Color(nsColor: .separatorColor), lineWidth: 0.5)
+            )
             .padding(.horizontal, 16)
             .padding(.vertical, 12)
 
@@ -1030,66 +1087,95 @@ private struct FengYuPreferencesView: View {
         }
     }
 
-    private var syncTab: some View {
+    private var rememberAppModeBinding: Binding<Bool> {
+        Binding(
+            get: { model.settings.rememberAppInputMode },
+            set: { value in model.updateSettings { $0.rememberAppInputMode = value } }
+        )
+    }
+}
+
+private struct CurrentAppRuleButton: View {
+    let title: String
+    let isActive: Bool
+    let action: () -> Void
+
+    var body: some View {
+        if isActive {
+            Button(title, action: action)
+                .buttonStyle(.borderedProminent)
+        } else {
+            Button(title, action: action)
+                .buttonStyle(.bordered)
+        }
+    }
+}
+
+private struct SyncPreferencesTab: View {
+    @ObservedObject var model: FengYuPreferencesModel
+
+    var body: some View {
         VStack(spacing: 0) {
-            ScrollView {
-                VStack(alignment: .leading, spacing: 16) {
-                    GroupBox("多端同步目录（iCloud Drive / OneDrive / Syncthing）") {
-                        VStack(alignment: .leading, spacing: 12) {
-                            HStack(alignment: .top, spacing: 10) {
-                                Text("当前目录")
-                                    .foregroundStyle(.secondary)
-                                    .frame(width: 78, alignment: .leading)
-                                Text(model.effectiveSyncDirectoryURL.path)
-                                    .font(.system(.callout, design: .monospaced))
-                                    .textSelection(.enabled)
-                                    .frame(maxWidth: .infinity, alignment: .leading)
-                            }
-                            HStack(spacing: 10) {
-                                Text("本机分片 ID")
-                                    .foregroundStyle(.secondary)
-                                    .frame(width: 78, alignment: .leading)
-                                Text(model.deviceId)
-                                    .font(.system(.callout, design: .monospaced))
-                                    .textSelection(.enabled)
-                                Text("（仅写入 user_frequency.\(model.deviceId).tsv）")
-                                    .font(.caption)
-                                    .foregroundStyle(.secondary)
-                            }
-                            Toggle("切换目录时迁移现有数据（不覆盖已有词组，自动按最新时间合并）", isOn: $model.migrateOnSyncDirChange)
-                            HStack(spacing: 10) {
-                                Button("选择同步目录...") {
-                                    model.chooseSyncDirectory()
-                                }
-                                Button("恢复默认目录") {
-                                    model.resetSyncDirectory()
-                                }
-                                .disabled(!model.isUsingCustomSyncDirectory)
-                                Button("在 Finder 中打开") {
-                                    model.revealSyncDirectory()
-                                }
-                                Button("立即重载") {
-                                    model.reloadSyncDataNow()
-                                }
-                            }
-                        }
-                        .padding(10)
+            Form {
+                Section("多端同步目录（iCloud Drive / OneDrive / Syncthing）") {
+                    LabeledContent("当前目录") {
+                        Text(model.effectiveSyncDirectoryURL.path)
+                            .font(.system(.callout, design: .monospaced))
+                            .foregroundStyle(.secondary)
+                            .multilineTextAlignment(.trailing)
+                            .textSelection(.enabled)
                     }
 
-                    GroupBox("同步说明") {
-                        VStack(alignment: .leading, spacing: 6) {
-                            Text("• 词频按设备分片存储，并采用 30 天半衰期指数衰减，多端各自写入互不冲突。")
-                            Text("• 自定义词组（custom_words.tsv）支持跨端删除与网盘冲突副本自动合并。")
-                            Text("• 若使用 Syncthing，建议在忽略规则中排除 *.lock 与 *.tmp 临时文件。")
+                    LabeledContent("本机分片 ID") {
+                        VStack(alignment: .trailing, spacing: 2) {
+                            Text(model.deviceId)
+                                .font(.system(.callout, design: .monospaced))
+                                .textSelection(.enabled)
+                            Text("仅写入 user_frequency.\(model.deviceId).tsv")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
                         }
-                        .font(.callout)
-                        .foregroundStyle(.secondary)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(10)
+                    }
+
+                    Toggle(isOn: $model.migrateOnSyncDirChange) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("切换目录时迁移现有数据")
+                            Text("不覆盖已有词组，自动按最新时间合并")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                    .toggleStyle(.switch)
+
+                    HStack(spacing: 8) {
+                        Spacer()
+                        Button("选择同步目录…") {
+                            model.chooseSyncDirectory()
+                        }
+                        Button("恢复默认目录") {
+                            model.resetSyncDirectory()
+                        }
+                        .disabled(!model.isUsingCustomSyncDirectory)
+                        Button("在 Finder 中打开") {
+                            model.revealSyncDirectory()
+                        }
+                        Button("立即重载") {
+                            model.reloadSyncDataNow()
+                        }
                     }
                 }
-                .padding(16)
+
+                Section("同步说明") {
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text("• 词频按设备分片存储，并采用 30 天半衰期指数衰减，多端各自写入互不冲突。")
+                        Text("• 自定义词组（custom_words.tsv）支持跨端删除与网盘冲突副本自动合并。")
+                        Text("• 若使用 Syncthing，建议在忽略规则中排除 *.lock 与 *.tmp 临时文件。")
+                    }
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+                }
             }
+            .formStyle(.grouped)
 
             Divider()
 
@@ -1113,127 +1199,6 @@ private struct FengYuPreferencesView: View {
             }
             .padding(12)
         }
-    }
-
-    @ViewBuilder
-    private func currentAppRuleButton(
-        title: String,
-        isActive: Bool,
-        action: @escaping () -> Void
-    ) -> some View {
-        if isActive {
-            Button(title, action: action)
-                .buttonStyle(.borderedProminent)
-        } else {
-            Button(title, action: action)
-                .buttonStyle(.bordered)
-        }
-    }
-
-    private var schemaBinding: Binding<FengYuSchema> {
-        Binding(
-            get: { model.settings.schema },
-            set: { value in model.updateSettings { $0.schema = value } }
-        )
-    }
-
-    private var simplifiedChineseBinding: Binding<Bool> {
-        Binding(
-            get: { model.settings.usesSimplifiedChinese },
-            set: { value in model.updateSettings { $0.usesSimplifiedChinese = value } }
-        )
-    }
-
-    private var fullWidthBinding: Binding<Bool> {
-        Binding(
-            get: { model.settings.usesFullWidth },
-            set: { value in model.updateSettings { $0.usesFullWidth = value } }
-        )
-    }
-
-    private var asciiPunctuationBinding: Binding<Bool> {
-        Binding(
-            get: { model.settings.usesASCIIPunctuation },
-            set: { value in model.updateSettings { $0.usesASCIIPunctuation = value } }
-        )
-    }
-
-    private func punctuationBinding(for conversion: PunctuationConversion) -> Binding<Bool> {
-        Binding(
-            get: { model.settings.punctuationConversions.contains(conversion) },
-            set: { enabled in
-                model.updateSettings {
-                    if enabled {
-                        $0.punctuationConversions.insert(conversion)
-                    } else {
-                        $0.punctuationConversions.remove(conversion)
-                    }
-                }
-            }
-        )
-    }
-
-    private var orientationBinding: Binding<CandidateOrientation> {
-        Binding(
-            get: { model.settings.candidateOrientation },
-            set: { value in model.updateSettings { $0.candidateOrientation = value } }
-        )
-    }
-
-    private var colorSchemeBinding: Binding<CandidateColorScheme> {
-        Binding(
-            get: { model.settings.colorScheme },
-            set: { value in model.updateSettings { $0.colorScheme = value } }
-        )
-    }
-
-    private var densityBinding: Binding<CandidateLayoutDensity> {
-        Binding(
-            get: { model.settings.candidateLayoutDensity },
-            set: { value in model.updateSettings { $0.candidateLayoutDensity = value } }
-        )
-    }
-
-    private var cornerRadiusBinding: Binding<Double> {
-        Binding(
-            get: { Double(model.settings.candidateCornerRadius) },
-            set: { value in model.updateSettings { $0.candidateCornerRadius = Int(value.rounded()) } }
-        )
-    }
-
-    private var paddingBinding: Binding<Double> {
-        Binding(
-            get: { Double(model.settings.candidatePadding) },
-            set: { value in model.updateSettings { $0.candidatePadding = Int(value.rounded()) } }
-        )
-    }
-
-    private var chineseFontBinding: Binding<String> {
-        Binding(
-            get: { model.settings.chineseFontName },
-            set: { value in model.updateSettings { $0.chineseFontName = value } }
-        )
-    }
-
-    private var englishFontBinding: Binding<String> {
-        Binding(
-            get: { model.settings.englishFontName },
-            set: { value in model.updateSettings { $0.englishFontName = value } }
-        )
-    }
-
-    private var autoPairBinding: Binding<Bool> {
-        Binding(
-            get: { model.settings.autoPairPunctuation },
-            set: { value in model.updateSettings { $0.autoPairPunctuation = value } }
-        )
-    }
-
-    private var rememberAppModeBinding: Binding<Bool> {
-        Binding(
-            get: { model.settings.rememberAppInputMode },
-            set: { value in model.updateSettings { $0.rememberAppInputMode = value } }
-        )
     }
 }
 
@@ -1260,8 +1225,8 @@ final class FengYuPreferencesWindowController: NSWindowController, NSWindowDeleg
         let window = NSWindow(contentViewController: hostingController)
         window.title = "风语偏好设置"
         window.styleMask = [.titled, .closable, .resizable]
-        window.setContentSize(NSSize(width: 700, height: 560))
-        window.contentMinSize = NSSize(width: 640, height: 500)
+        window.setContentSize(NSSize(width: 680, height: 580))
+        window.contentMinSize = NSSize(width: 620, height: 500)
         window.isReleasedWhenClosed = false
         window.center()
 
