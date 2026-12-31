@@ -1,5 +1,6 @@
 #include "fy_engine.h"
 #include "dynamic_commands.h"
+#include "translation_glossary.h"
 #include "user_frequency.h"
 
 #include <algorithm>
@@ -49,6 +50,7 @@ std::string lower_ascii(std::string text) {
 
 struct fy_engine {
     UserFrequency user_frequency;
+    windwhisper::TranslationGlossary translation_glossary;
     std::vector<Entry> entries;
     std::unordered_map<std::string, std::vector<size_t>> exact[3];
     std::vector<size_t> prefix_order[3];
@@ -76,6 +78,8 @@ struct fy_session {
     bool punct_caret = true;
     bool punct_underscore = true;
     bool punct_yuan = false;
+    bool show_english_gloss = false;
+    bool show_phonetic = false;
     bool double_quote_open = false;
     bool single_quote_open = false;
     // Last ASCII key that reached the host literally; keeps "3." and "12:30"
@@ -561,33 +565,52 @@ void refresh(fy_session *session) {
             });
     } else {
         const Entry::Kind kind = phonetic ? Entry::Kind::Phonetic : Entry::Kind::Pinyin;
-        std::vector<Entry> collected;
-        collect_into(kind, collected);
-        std::vector<Entry> exact_matches;
-        std::vector<Entry> prefix_matches;
-        for (Entry &entry : collected) {
+        const auto &entries = session->engine->entries;
+        const auto &index = session->engine->prefix_order[kind_index(kind)];
+        auto current = std::lower_bound(
+            index.begin(), index.end(), needle,
+            [&](size_t id, const std::string &value) {
+                return entries[id].code < value;
+            });
+        std::vector<size_t> exact_ids;
+        std::vector<size_t> prefix_ids;
+        for (; current != index.end(); ++current) {
+            const size_t id = *current;
+            const Entry &entry = entries[id];
+            if (entry.code.rfind(needle, 0) != 0) break;
             if (entry.code == needle) {
-                exact_matches.push_back(std::move(entry));
+                exact_ids.push_back(id);
             } else {
-                prefix_matches.push_back(std::move(entry));
+                prefix_ids.push_back(id);
             }
         }
-        auto by_weight = [](const Entry &lhs, const Entry &rhs) {
-            if (lhs.weight != rhs.weight) return lhs.weight > rhs.weight;
-            return lhs.order < rhs.order;
+        auto by_weight_id = [&](size_t lhs, size_t rhs) {
+            if (entries[lhs].weight != entries[rhs].weight) {
+                return entries[lhs].weight > entries[rhs].weight;
+            }
+            return entries[lhs].order < entries[rhs].order;
         };
-        std::stable_sort(exact_matches.begin(), exact_matches.end(), by_weight);
-        std::stable_sort(prefix_matches.begin(), prefix_matches.end(), by_weight);
+        std::stable_sort(exact_ids.begin(), exact_ids.end(), by_weight_id);
+        constexpr size_t kMaxPrefixCollected = 500;
+        if (prefix_ids.size() > kMaxPrefixCollected) {
+            std::partial_sort(prefix_ids.begin(),
+                              prefix_ids.begin() + static_cast<std::ptrdiff_t>(kMaxPrefixCollected),
+                              prefix_ids.end(), by_weight_id);
+            prefix_ids.resize(kMaxPrefixCollected);
+        } else {
+            std::stable_sort(prefix_ids.begin(), prefix_ids.end(), by_weight_id);
+        }
 
-        SentenceMatches sentence = sentence_matches(session, needle, kind);
+        SentenceMatches sentence =
+            needle.size() >= 2 ? sentence_matches(session, needle, kind) : SentenceMatches{};
+        session->matches.reserve(sentence.complete.size() + exact_ids.size() +
+                                 prefix_ids.size() + sentence.partial.size());
         if (!sentence.complete.empty()) {
             for (Entry &e : sentence.complete) session->matches.push_back(std::move(e));
-            for (Entry &e : exact_matches) session->matches.push_back(std::move(e));
-        } else {
-            for (Entry &e : exact_matches) session->matches.push_back(std::move(e));
         }
-        for (Entry &e : prefix_matches) session->matches.push_back(std::move(e));
-        if (exact_matches.empty() && sentence.complete.empty()) {
+        for (size_t id : exact_ids) session->matches.push_back(entries[id]);
+        for (size_t id : prefix_ids) session->matches.push_back(entries[id]);
+        if (exact_ids.empty() && sentence.complete.empty()) {
             for (Entry &e : sentence.partial) session->matches.push_back(std::move(e));
         }
 
@@ -770,6 +793,46 @@ void fy_engine_reload_user_frequency(fy_engine *engine) {
     try {
         engine->user_frequency.reload_all();
     } catch (...) {}
+}
+
+int fy_engine_load_translation_glossary(fy_engine *engine,
+                                        const char *tsv_utf8,
+                                        size_t length) {
+    if (!engine || !tsv_utf8 || length == 0) return 0;
+    try {
+        return engine->translation_glossary.Load(std::string_view(tsv_utf8, length)) ? 1 : 0;
+    } catch (...) {
+        return 0;
+    }
+}
+
+size_t fy_engine_lookup_translations(fy_engine *engine,
+                                     const char *zh_utf8,
+                                     size_t zh_len,
+                                     const char **out_translations,
+                                     size_t *out_translation_lens,
+                                     const char **out_phonetics,
+                                     size_t *out_phonetic_lens,
+                                     size_t max_results) {
+    if (!engine || !zh_utf8 || zh_len == 0 || max_results == 0 ||
+        engine->translation_glossary.Empty()) {
+        return 0;
+    }
+    try {
+        const std::string simplified = simplify_text(std::string(zh_utf8, zh_len));
+        const auto *entry = engine->translation_glossary.Find(simplified);
+        if (!entry) return 0;
+        const size_t count = std::min(max_results, entry->items.size());
+        for (size_t i = 0; i < count; ++i) {
+            if (out_translations) out_translations[i] = entry->items[i].english.data();
+            if (out_translation_lens) out_translation_lens[i] = entry->items[i].english.size();
+            if (out_phonetics) out_phonetics[i] = entry->items[i].phonetic.data();
+            if (out_phonetic_lens) out_phonetic_lens[i] = entry->items[i].phonetic.size();
+        }
+        return count;
+    } catch (...) {
+        return 0;
+    }
 }
 
 void fy_engine_destroy(fy_engine *engine) {
@@ -1085,6 +1148,10 @@ int fy_session_set_option(
         session->punct_underscore = value != 0;
     } else if (option == "punct_yuan") {
         session->punct_yuan = value != 0;
+    } else if (option == "show_english_gloss") {
+        session->show_english_gloss = value != 0;
+    } else if (option == "show_phonetic") {
+        session->show_phonetic = value != 0;
     } else {
         return 0;
     }
@@ -1131,14 +1198,35 @@ int fy_session_snapshot(fy_session *session, fy_snapshot *out) {
     session->exported_comments.clear();
     const size_t begin = session->page * kPageSize;
     const size_t end = std::min(begin + kPageSize, session->matches.size());
+    const size_t count = end > begin ? end - begin : 0;
+    session->exported.reserve(count);
+    session->exported_comments.reserve(count);
+    const bool reverse_lookup = session->code.find('~') != std::string::npos;
+    const bool allow_gloss =
+        session->show_english_gloss &&
+        !session->engine->translation_glossary.Empty() &&
+        !session->code.empty() &&
+        session->code[0] != '=' &&
+        session->code[0] != ';';
     for (size_t index = begin; index < end; ++index) {
         const Entry &entry = session->matches[index];
-        if (session->code.find('~') != std::string::npos) {
+        if (reverse_lookup) {
             session->exported_comments.push_back(entry.code);
-        } else {
+        } else if (!entry.comment.empty()) {
             session->exported_comments.push_back(entry.comment);
+        } else if (allow_gloss) {
+            const std::string key = entry.source_text.empty()
+                                        ? simplify_text(entry.text)
+                                        : entry.source_text;
+            session->exported_comments.push_back(
+                session->engine->translation_glossary.FirstGloss(key, session->show_phonetic));
+        } else {
+            session->exported_comments.emplace_back();
         }
-        const std::string &comment = session->exported_comments.back();
+    }
+    for (size_t index = begin; index < end; ++index) {
+        const Entry &entry = session->matches[index];
+        const std::string &comment = session->exported_comments[index - begin];
         session->exported.push_back({entry.text.data(), entry.text.size(),
                                      comment.data(), comment.size()});
     }

@@ -20,6 +20,11 @@ fy_context_model *fy_context_model_create(const char *model_dir,
 
 void fy_context_model_destroy(fy_context_model *model);
 
+/// Signals any in-flight beam search (`next_words` / `compose`) on `model`
+/// to abort before its next decoder step. Safe to call from any thread without
+/// acquiring the inference mutex.
+void fy_context_model_cancel(fy_context_model *model);
+
 /// Scores `candidates[0..<candidate_count]` given UTF-8 preceding `context_utf8`
 /// and optional typed `syllables` (e.g., "quan", "li"). Writes one raw logit per
 /// candidate into `out_scores`. Returns 0 on success, non-zero on error.

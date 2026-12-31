@@ -92,12 +92,21 @@ if (-not (Test-Path -LiteralPath $dictionaryTarget -PathType Leaf) -or
     Copy-Item -LiteralPath $dictionarySource -Destination $dictionaryTarget -Force
 }
 
+$glossarySource = Join-Path $repositoryRoot 'Resources\zh-en.tsv'
+$glossaryTarget = Join-Path $sourceDirectory 'zh-en.tsv'
+if (-not (Test-Path -LiteralPath $glossaryTarget -PathType Leaf) -or
+    (Get-Item -LiteralPath $glossarySource).LastWriteTimeUtc -gt
+    (Get-Item -LiteralPath $glossaryTarget).LastWriteTimeUtc) {
+    Copy-Item -LiteralPath $glossarySource -Destination $glossaryTarget -Force
+}
+
 foreach ($path in @(
     $wix,
     (Join-Path $sourceDirectory 'fy_engine.dll'),
     (Join-Path $sourceDirectory 'fy_tsf.dll'),
     (Join-Path $sourceDirectory 'fy_tsf_registration.exe'),
-    $dictionaryTarget
+    $dictionaryTarget,
+    $glossaryTarget
 )) {
     if (-not (Test-Path -LiteralPath $path -PathType Leaf)) {
         throw "Required build input is missing: $path"

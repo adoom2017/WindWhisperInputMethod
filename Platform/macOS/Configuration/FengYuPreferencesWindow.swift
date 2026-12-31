@@ -4,6 +4,7 @@ import UniformTypeIdentifiers
 
 enum FengYuPreferencesTab: String, CaseIterable, Identifiable {
     case input
+    case translation
     case appearance
     case appRules
     case sync
@@ -13,6 +14,7 @@ enum FengYuPreferencesTab: String, CaseIterable, Identifiable {
     var title: String {
         switch self {
         case .input: "输入与标点"
+        case .translation: "翻译"
         case .appearance: "外观与排版"
         case .appRules: "应用规则"
         case .sync: "数据同步"
@@ -199,6 +201,22 @@ private final class FengYuPreferencesModel: ObservableObject {
         }
     }
 
+    func resetTranslationDefaults() {
+        let defaults = FengYuSettingsSnapshot.defaults
+        updateSettings {
+            $0.showEnglishGloss = defaults.showEnglishGloss
+            $0.showPhonetic = defaults.showPhonetic
+            $0.candidateTranslationEnabled = defaults.candidateTranslationEnabled
+            $0.translationTargetLanguage = defaults.translationTargetLanguage
+            $0.onlineTranslationProvider = defaults.onlineTranslationProvider
+            $0.onlineTranslationEndpoint = defaults.onlineTranslationEndpoint
+            $0.deepLTranslationEndpoint = defaults.deepLTranslationEndpoint
+            $0.onlineTranslationModel = defaults.onlineTranslationModel
+            $0.preferOnlineTranslation = defaults.preferOnlineTranslation
+        }
+        _ = TranslationCredentialStore.saveAPIKey("")
+    }
+
     var activeAppBundleIdentifier: String? {
         appModeCoordinator.activeAppBundleIdentifier
     }
@@ -209,6 +227,12 @@ private final class FengYuPreferencesModel: ObservableObject {
 
     var activeAppEffectiveRule: AppInputMode? {
         guard let bundleID = activeAppBundleIdentifier else { return nil }
+        if hasUnsavedRuleChanges {
+            let key = AppInputModeRulesStore.normalizeBundleIdentifier(bundleID)
+            return rules.first {
+                AppInputModeRulesStore.normalizeBundleIdentifier($0.bundleIdentifier) == key
+            }?.mode
+        }
         return appModeCoordinator.effectiveRule(for: bundleID)
     }
 
@@ -399,6 +423,11 @@ private final class FengYuPreferencesModel: ObservableObject {
     }
 
     func reloadSyncDataNow() {
+        guard !hasUnsavedRuleChanges else {
+            errorMessage = "“应用规则”中有未保存修改，请先保存或撤销后再刷新同步数据。"
+            statusMessage = nil
+            return
+        }
         do {
             let paths = try InputServicePaths.applicationDefaults()
             _ = try? CustomWordsStore.applicationDefaults().load()
@@ -417,6 +446,11 @@ private final class FengYuPreferencesModel: ObservableObject {
     }
 
     private func applySyncDirectory(_ newCustomPath: String, isCustom: Bool) {
+        guard !hasUnsavedRuleChanges else {
+            errorMessage = "“应用规则”中有未保存修改，请先保存或撤销后再切换同步目录。"
+            statusMessage = nil
+            return
+        }
         let previousURL = effectiveSyncDirectoryURL
         let targetURL = isCustom
             ? URL(fileURLWithPath: (newCustomPath as NSString).expandingTildeInPath, isDirectory: true)
@@ -587,6 +621,8 @@ private struct FengYuPreferencesView: View {
             switch model.selectedTab {
             case .input:
                 InputPreferencesTab(model: model)
+            case .translation:
+                TranslationPreferencesTab(model: model)
             case .appearance:
                 AppearancePreferencesTab(model: model)
             case .appRules:
@@ -595,7 +631,11 @@ private struct FengYuPreferencesView: View {
                 SyncPreferencesTab(model: model)
             }
         }
-        .frame(minWidth: 620, idealWidth: 680, minHeight: 500, idealHeight: 580)
+        .frame(minWidth: 640, idealWidth: 700, minHeight: 520, idealHeight: 600)
+        .onChange(of: model.selectedTab) { _ in
+            model.errorMessage = nil
+            model.statusMessage = nil
+        }
     }
 }
 
@@ -785,6 +825,278 @@ private struct InputPreferencesTab: View {
                 ContextModelManager.shared.warmUpIfEnabled()
             }
         )
+    }
+}
+
+private struct TranslationPreferencesTab: View {
+    private enum Field: Hashable {
+        case endpoint
+        case model
+        case apiKey
+    }
+
+    @ObservedObject var model: FengYuPreferencesModel
+    @State private var endpointDraft = ""
+    @State private var modelDraft = ""
+    @State private var apiKeyDraft = TranslationCredentialStore.readAPIKey()
+    @State private var isTesting = false
+    @State private var testStatusMessage: String?
+    @State private var testSucceeded = false
+    @FocusState private var focusedField: Field?
+
+    var body: some View {
+        VStack(spacing: 0) {
+            Form {
+                Section {
+                    Toggle("候选旁显示英文释义", isOn: showEnglishGlossBinding)
+                        .toggleStyle(.switch)
+                    Toggle("显示英文音标", isOn: showPhoneticBinding)
+                        .toggleStyle(.switch)
+                        .disabled(!model.settings.showEnglishGloss && !model.settings.candidateTranslationEnabled)
+                } header: {
+                    Text("离线释义")
+                } footer: {
+                    Text("查本机离线中英词表（ECDICT，不联网），在中文候选旁展示简短英文释义与国际音标。")
+                }
+
+                Section {
+                    Toggle("按 Ctrl + Enter 翻译高亮候选", isOn: candidateTranslationBinding)
+                        .toggleStyle(.switch)
+                    Picker("目标语言", selection: targetLanguageBinding) {
+                        ForEach(TranslationTargetLanguage.allCases, id: \.self) { lang in
+                            Text(lang.displayName).tag(lang)
+                        }
+                    }
+                    .disabled(!model.settings.candidateTranslationEnabled)
+                } header: {
+                    Text("候选词翻译")
+                } footer: {
+                    Text("打字组合期间按下 Ctrl + Enter 翻译当前高亮候选：仅有 1 条译文时直接上屏，多条时弹出列表供选择；无编码时放行给应用。英文优先查本机词表，未收录句子在 macOS 26+ 使用系统离线翻译或下方可选在线服务。")
+                }
+
+                Section {
+                    Picker("在线服务", selection: onlineProviderBinding) {
+                        ForEach(OnlineTranslationProvider.allCases, id: \.self) { provider in
+                            Text(provider.displayName).tag(provider)
+                        }
+                    }
+
+                    if model.settings.onlineTranslationProvider != .none {
+                        TextField(
+                            "接口地址",
+                            text: $endpointDraft,
+                            prompt: Text(endpointPrompt)
+                        )
+                        .focused($focusedField, equals: .endpoint)
+                        .onSubmit { commitEndpointDraft() }
+
+                        if model.settings.onlineTranslationProvider == .openAI {
+                            TextField(
+                                "模型名称",
+                                text: $modelDraft,
+                                prompt: Text("gpt-4o-mini")
+                            )
+                            .focused($focusedField, equals: .model)
+                            .onSubmit { commitModelDraft() }
+                        }
+                        SecureField(
+                            "API Key",
+                            text: $apiKeyDraft,
+                            prompt: Text("保存在本机钥匙串（本地地址可留空）")
+                        )
+                        .focused($focusedField, equals: .apiKey)
+                        .onSubmit { _ = commitAPIKeyDraft() }
+
+                        Toggle("英文词汇也优先使用在线翻译", isOn: preferOnlineBinding)
+                            .toggleStyle(.switch)
+
+                        HStack {
+                            Button(isTesting ? "正在测试…" : "测试连接") {
+                                runConnectionTest()
+                            }
+                            .disabled(isTesting)
+
+                            if let testStatusMessage {
+                                Text(testStatusMessage)
+                                    .font(.caption)
+                                    .foregroundStyle(testSucceeded ? Color.green : Color.red)
+                                    .lineLimit(2)
+                            }
+                        }
+                    }
+                } header: {
+                    Text("在线 / 自定义翻译（可选）")
+                } footer: {
+                    Text("仅在主动按下 Ctrl + Enter 时按需发送当前候选文本；密码框及终端窗口不会发起网络请求。API Key 仅保存在本机钥匙串，不进入同步目录。")
+                }
+            }
+            .formStyle(.grouped)
+
+            Divider()
+
+            HStack {
+                Button("恢复翻译默认") {
+                    model.resetTranslationDefaults()
+                    apiKeyDraft = ""
+                    syncDraftsFromSettings()
+                    testStatusMessage = nil
+                }
+                Spacer()
+                Button("完成") {
+                    commitAllDrafts()
+                    model.closeWindow?()
+                }
+                .keyboardShortcut(.defaultAction)
+            }
+            .padding(12)
+        }
+        .onAppear {
+            syncDraftsFromSettings()
+        }
+        .onDisappear {
+            commitAllDrafts()
+        }
+        .onChange(of: focusedField) { previous in
+            // Commit pending text field drafts only when focus leaves the field.
+            if previous != .endpoint { commitEndpointDraft() }
+            if previous != .model { commitModelDraft() }
+            if previous != .apiKey, !apiKeyDraft.isEmpty || !TranslationCredentialStore.readAPIKey().isEmpty {
+                _ = commitAPIKeyDraft()
+            }
+        }
+    }
+
+    private func syncDraftsFromSettings() {
+        endpointDraft = model.settings.activeOnlineTranslationEndpoint
+        modelDraft = model.settings.onlineTranslationModel
+    }
+
+    private func commitEndpointDraft(for providerOverride: OnlineTranslationProvider? = nil) {
+        let provider = providerOverride ?? model.settings.onlineTranslationProvider
+        switch provider {
+        case .none:
+            break
+        case .openAI:
+            if model.settings.onlineTranslationEndpoint != FengYuSettingsSnapshot.normalizedTranslationEndpoint(endpointDraft) {
+                model.updateSettings { $0.onlineTranslationEndpoint = endpointDraft }
+            }
+        case .deepL:
+            if model.settings.deepLTranslationEndpoint != FengYuSettingsSnapshot.normalizedTranslationEndpoint(endpointDraft) {
+                model.updateSettings { $0.deepLTranslationEndpoint = endpointDraft }
+            }
+        }
+    }
+
+    private func commitModelDraft() {
+        if model.settings.onlineTranslationModel != FengYuSettingsSnapshot.normalizedTranslationModel(modelDraft) {
+            model.updateSettings { $0.onlineTranslationModel = modelDraft }
+        }
+    }
+
+    @discardableResult
+    private func commitAPIKeyDraft() -> Bool {
+        if TranslationCredentialStore.saveAPIKey(apiKeyDraft) {
+            return true
+        }
+        testSucceeded = false
+        testStatusMessage = "保存 API Key 到钥匙串失败，请检查钥匙串访问权限。"
+        return false
+    }
+
+    private func commitAllDrafts() {
+        commitEndpointDraft()
+        commitModelDraft()
+        if model.settings.onlineTranslationProvider != .none {
+            _ = commitAPIKeyDraft()
+        }
+    }
+
+    private var endpointPrompt: String {
+        switch model.settings.onlineTranslationProvider {
+        case .none: ""
+        case .openAI: "https://api.openai.com/v1 或 http://127.0.0.1:11434/v1"
+        case .deepL: "https://api-free.deepl.com/v2/translate 或 DeepLX 地址"
+        }
+    }
+
+    private var showEnglishGlossBinding: Binding<Bool> {
+        Binding(
+            get: { model.settings.showEnglishGloss },
+            set: { value in model.updateSettings { $0.showEnglishGloss = value } }
+        )
+    }
+
+    private var showPhoneticBinding: Binding<Bool> {
+        Binding(
+            get: { model.settings.showPhonetic },
+            set: { value in model.updateSettings { $0.showPhonetic = value } }
+        )
+    }
+
+    private var candidateTranslationBinding: Binding<Bool> {
+        Binding(
+            get: { model.settings.candidateTranslationEnabled },
+            set: { value in model.updateSettings { $0.candidateTranslationEnabled = value } }
+        )
+    }
+
+    private var targetLanguageBinding: Binding<TranslationTargetLanguage> {
+        Binding(
+            get: { model.settings.translationTargetLanguage },
+            set: { value in model.updateSettings { $0.translationTargetLanguage = value } }
+        )
+    }
+
+    private var onlineProviderBinding: Binding<OnlineTranslationProvider> {
+        Binding(
+            get: { model.settings.onlineTranslationProvider },
+            set: { value in
+                commitEndpointDraft()
+                commitModelDraft()
+                model.updateSettings { $0.onlineTranslationProvider = value }
+                endpointDraft = model.settings.activeOnlineTranslationEndpoint
+                modelDraft = model.settings.onlineTranslationModel
+                testStatusMessage = nil
+            }
+        )
+    }
+
+    private var preferOnlineBinding: Binding<Bool> {
+        Binding(
+            get: { model.settings.preferOnlineTranslation },
+            set: { value in model.updateSettings { $0.preferOnlineTranslation = value } }
+        )
+    }
+
+    private func runConnectionTest() {
+        commitAllDrafts()
+        isTesting = true
+        testStatusMessage = nil
+        let provider = model.settings.onlineTranslationProvider
+        let endpoint = model.settings.activeOnlineTranslationEndpoint
+        let modelName = model.settings.onlineTranslationModel
+        let target = model.settings.translationTargetLanguage
+        let apiKey = apiKeyDraft
+        Task {
+            let result = await TranslationService.shared.testConnection(
+                provider: provider,
+                endpoint: endpoint,
+                model: modelName,
+                apiKey: apiKey,
+                targetLanguage: target
+            )
+            await MainActor.run {
+                isTesting = false
+                switch result {
+                case .success(let preview):
+                    testSucceeded = true
+                    testStatusMessage = "连接成功：「预算」→ \(preview)"
+                case .failure(let error):
+                    testSucceeded = false
+                    testStatusMessage = error.localizedDescription
+                }
+            }
+        }
     }
 }
 

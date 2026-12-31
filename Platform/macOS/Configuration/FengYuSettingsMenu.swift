@@ -291,7 +291,7 @@ final class FengYuSettingsMenuController: NSObject, NSMenuDelegate {
         guard alert.runModal() == .alertFirstButtonReturn else {
             return
         }
-        store.reset()
+        store.reset(preservingSyncDirectory: true)
         rebuildMenu()
     }
 

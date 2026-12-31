@@ -90,6 +90,7 @@ fi
 
 for required_file in \
     "$project_root/Resources/fy.dict.yaml" \
+    "$project_root/Resources/zh-en.tsv" \
     "$project_root/Core/SwiftAdapter/InputService.swift" \
     "$project_root/Platform/macOS/InputMethod/EngineSmokeTest.swift" \
     "$project_root/Installer/macOS/Scripts/preinstall" \
@@ -130,9 +131,23 @@ verify_sha256 \
     "$project_root/Resources/fy.dict.yaml" \
     "3904efd2d5f1dbb2595271d7e491c35a3e6be61ce9341d3e09e4e483862b858f"
 
-if [[ ! -f "$project_root/Resources/ContextModel/laya.mini.w4.onnx" ]]; then
-    echo "Required built-in context model is missing (run Scripts/fetch-context-model.sh)." >&2
-    exit 66
+for context_asset in \
+    "$project_root/Resources/ContextModel/laya.mini.w4.onnx" \
+    "$project_root/Resources/ContextModel/tokenizer.json" \
+    "$project_root/Resources/ContextModel/tokenizer.candidates.json" \
+    "$project_root/Resources/ContextModel/unified_vocab.json" \
+    "$project_root/Resources/ContextModel/next_rows.json" \
+    "$project_root/Vendor/onnxruntime/include/onnxruntime_c_api.h" \
+    "$project_root/Vendor/onnxruntime/lib/libonnxruntime.dylib"; do
+    if [[ ! -f "$context_asset" ]]; then
+        echo "Required built-in context model asset is missing (run Scripts/fetch-context-model.sh): $context_asset" >&2
+        exit 66
+    fi
+done
+ort_arches="$(lipo -archs "$project_root/Vendor/onnxruntime/lib/libonnxruntime.dylib" 2>/dev/null || true)"
+if [[ "$ort_arches" != *arm64* || "$ort_arches" != *x86_64* ]]; then
+    echo "Vendor/onnxruntime/lib/libonnxruntime.dylib must contain both arm64 and x86_64 architectures (found: $ort_arches)" >&2
+    exit 65
 fi
 
 echo "Project metadata verified."

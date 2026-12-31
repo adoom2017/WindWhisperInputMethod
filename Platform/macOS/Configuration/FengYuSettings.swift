@@ -54,6 +54,70 @@ enum CandidateLayoutDensity: String, CaseIterable, Sendable {
     }
 }
 
+enum TranslationTargetLanguage: String, CaseIterable, Sendable {
+    case en
+    case ja
+    case ko
+    case fr
+    case de
+    case es
+    case ru
+
+    var displayName: String {
+        switch self {
+        case .en: "英语 (English)"
+        case .ja: "日语 (日本語)"
+        case .ko: "韩语 (한국어)"
+        case .fr: "法语 (Français)"
+        case .de: "德语 (Deutsch)"
+        case .es: "西班牙语 (Español)"
+        case .ru: "俄语 (Русский)"
+        }
+    }
+
+    var promptLanguageName: String {
+        switch self {
+        case .en: "English"
+        case .ja: "Japanese"
+        case .ko: "Korean"
+        case .fr: "French"
+        case .de: "German"
+        case .es: "Spanish"
+        case .ru: "Russian"
+        }
+    }
+
+    var deepLCode: String {
+        switch self {
+        case .en: "EN-US"
+        case .ja: "JA"
+        case .ko: "KO"
+        case .fr: "FR"
+        case .de: "DE"
+        case .es: "ES"
+        case .ru: "RU"
+        }
+    }
+
+    var appleLanguageIdentifier: String {
+        rawValue
+    }
+}
+
+enum OnlineTranslationProvider: String, CaseIterable, Sendable {
+    case none
+    case openAI
+    case deepL
+
+    var displayName: String {
+        switch self {
+        case .none: "不使用在线服务（仅本机）"
+        case .openAI: "OpenAI 兼容接口"
+        case .deepL: "DeepL / DeepLX"
+        }
+    }
+}
+
 /// Chinese-mode punctuation that can be individually switched between its
 /// Chinese form and the plain ASCII key.
 enum PunctuationConversion: String, CaseIterable, Sendable {
@@ -96,6 +160,23 @@ struct FengYuSettingsSnapshot: Equatable, Sendable {
     var contextRecommendationEnabled = true
     var contextSentenceCompositionEnabled = true
     var contextNextWordPredictionEnabled = true
+    var showEnglishGloss = false
+    var showPhonetic = false
+    var candidateTranslationEnabled = false
+    var translationTargetLanguage: TranslationTargetLanguage = .en
+    var onlineTranslationProvider: OnlineTranslationProvider = .none
+    var onlineTranslationEndpoint = ""
+    var deepLTranslationEndpoint = ""
+    var onlineTranslationModel = ""
+    var preferOnlineTranslation = false
+
+    var activeOnlineTranslationEndpoint: String {
+        switch onlineTranslationProvider {
+        case .none: ""
+        case .openAI: onlineTranslationEndpoint
+        case .deepL: deepLTranslationEndpoint
+        }
+    }
     var candidateOrientation: CandidateOrientation
     var colorScheme: CandidateColorScheme
     var candidateLayoutDensity: CandidateLayoutDensity = .standard
@@ -129,6 +210,14 @@ struct FengYuSettingsSnapshot: Equatable, Sendable {
         value.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
+    static func normalizedTranslationEndpoint(_ value: String) -> String {
+        value.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    static func normalizedTranslationModel(_ value: String) -> String {
+        value.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
     func apply(to session: InputSession) throws {
         guard session.selectSchema(identifier: schema.rawValue) else {
             throw InputEngineError.runtime(
@@ -143,6 +232,8 @@ struct FengYuSettingsSnapshot: Equatable, Sendable {
             session.setOption("simplification", enabled: usesSimplifiedChinese),
             session.setOption("zh_trad", enabled: !usesSimplifiedChinese),
             session.setOption("zh_simp", enabled: usesSimplifiedChinese),
+            session.setOption("show_english_gloss", enabled: showEnglishGloss),
+            session.setOption("show_phonetic", enabled: showPhonetic),
         ].allSatisfy { $0 }
             && PunctuationConversion.allCases.allSatisfy {
                 session.setOption($0.optionName, enabled: punctuationConversions.contains($0))
@@ -177,6 +268,15 @@ final class FengYuSettingsStore: @unchecked Sendable {
         static let contextRecommendationEnabled = "settings.contextRecommendation.v1"
         static let contextSentenceCompositionEnabled = "settings.contextSentenceComposition.v1"
         static let contextNextWordPredictionEnabled = "settings.contextNextWordPrediction.v1"
+        static let showEnglishGloss = "settings.showEnglishGloss.v1"
+        static let showPhonetic = "settings.showPhonetic.v1"
+        static let candidateTranslationEnabled = "settings.candidateTranslationEnabled.v1"
+        static let translationTargetLanguage = "settings.translationTargetLanguage.v1"
+        static let onlineTranslationProvider = "settings.onlineTranslationProvider.v1"
+        static let onlineTranslationEndpoint = "settings.onlineTranslationEndpoint.v1"
+        static let deepLTranslationEndpoint = "settings.deepLTranslationEndpoint.v1"
+        static let onlineTranslationModel = "settings.onlineTranslationModel.v1"
+        static let preferOnlineTranslation = "settings.preferOnlineTranslation.v1"
         static let orientation = "settings.candidateOrientation.v1"
         static let colorScheme = "settings.colorScheme.v1"
         static let layoutDensity = "settings.candidateLayoutDensity.v1"
@@ -197,6 +297,15 @@ final class FengYuSettingsStore: @unchecked Sendable {
             contextRecommendationEnabled,
             contextSentenceCompositionEnabled,
             contextNextWordPredictionEnabled,
+            showEnglishGloss,
+            showPhonetic,
+            candidateTranslationEnabled,
+            translationTargetLanguage,
+            onlineTranslationProvider,
+            onlineTranslationEndpoint,
+            deepLTranslationEndpoint,
+            onlineTranslationModel,
+            preferOnlineTranslation,
             orientation,
             colorScheme,
             layoutDensity,
@@ -258,6 +367,15 @@ final class FengYuSettingsStore: @unchecked Sendable {
             newValue.syncDirectoryPath = FengYuSettingsSnapshot.normalizedSyncDirectoryPath(
                 newValue.syncDirectoryPath
             )
+            newValue.onlineTranslationEndpoint = FengYuSettingsSnapshot.normalizedTranslationEndpoint(
+                newValue.onlineTranslationEndpoint
+            )
+            newValue.deepLTranslationEndpoint = FengYuSettingsSnapshot.normalizedTranslationEndpoint(
+                newValue.deepLTranslationEndpoint
+            )
+            newValue.onlineTranslationModel = FengYuSettingsSnapshot.normalizedTranslationModel(
+                newValue.onlineTranslationModel
+            )
             guard newValue != oldValue else {
                 return false
             }
@@ -269,11 +387,16 @@ final class FengYuSettingsStore: @unchecked Sendable {
         }
     }
 
-    func reset() {
+    func reset(preservingSyncDirectory: Bool = false) {
         let changed = lock.fengYuWithLock {
-            let wasDefault = unlockedSnapshot() == .defaults
-            Key.allKeys.forEach(defaults.removeObject(forKey:))
-            return !wasDefault
+            let before = unlockedSnapshot()
+            for key in Key.allKeys {
+                if preservingSyncDirectory, key == Key.syncDirectoryPath {
+                    continue
+                }
+                defaults.removeObject(forKey: key)
+            }
+            return unlockedSnapshot() != before
         }
         if changed {
             NotificationCenter.default.post(name: .fengYuSettingsDidChange, object: self)
@@ -301,6 +424,34 @@ final class FengYuSettingsStore: @unchecked Sendable {
                 ?? FengYuSettingsSnapshot.defaults.contextSentenceCompositionEnabled,
             contextNextWordPredictionEnabled: boolValue(forKey: Key.contextNextWordPredictionEnabled)
                 ?? FengYuSettingsSnapshot.defaults.contextNextWordPredictionEnabled,
+            showEnglishGloss: boolValue(forKey: Key.showEnglishGloss)
+                ?? FengYuSettingsSnapshot.defaults.showEnglishGloss,
+            showPhonetic: boolValue(forKey: Key.showPhonetic)
+                ?? FengYuSettingsSnapshot.defaults.showPhonetic,
+            candidateTranslationEnabled: boolValue(forKey: Key.candidateTranslationEnabled)
+                ?? FengYuSettingsSnapshot.defaults.candidateTranslationEnabled,
+            translationTargetLanguage: enumValue(
+                TranslationTargetLanguage.self,
+                forKey: Key.translationTargetLanguage
+            ) ?? FengYuSettingsSnapshot.defaults.translationTargetLanguage,
+            onlineTranslationProvider: enumValue(
+                OnlineTranslationProvider.self,
+                forKey: Key.onlineTranslationProvider
+            ) ?? FengYuSettingsSnapshot.defaults.onlineTranslationProvider,
+            onlineTranslationEndpoint: FengYuSettingsSnapshot.normalizedTranslationEndpoint(
+                defaults.string(forKey: Key.onlineTranslationEndpoint)
+                    ?? FengYuSettingsSnapshot.defaults.onlineTranslationEndpoint
+            ),
+            deepLTranslationEndpoint: FengYuSettingsSnapshot.normalizedTranslationEndpoint(
+                defaults.string(forKey: Key.deepLTranslationEndpoint)
+                    ?? FengYuSettingsSnapshot.defaults.deepLTranslationEndpoint
+            ),
+            onlineTranslationModel: FengYuSettingsSnapshot.normalizedTranslationModel(
+                defaults.string(forKey: Key.onlineTranslationModel)
+                    ?? FengYuSettingsSnapshot.defaults.onlineTranslationModel
+            ),
+            preferOnlineTranslation: boolValue(forKey: Key.preferOnlineTranslation)
+                ?? FengYuSettingsSnapshot.defaults.preferOnlineTranslation,
             candidateOrientation: enumValue(CandidateOrientation.self, forKey: Key.orientation)
                 ?? FengYuSettingsSnapshot.defaults.candidateOrientation,
             colorScheme: enumValue(CandidateColorScheme.self, forKey: Key.colorScheme)
@@ -342,6 +493,24 @@ final class FengYuSettingsStore: @unchecked Sendable {
         defaults.set(snapshot.contextRecommendationEnabled, forKey: Key.contextRecommendationEnabled)
         defaults.set(snapshot.contextSentenceCompositionEnabled, forKey: Key.contextSentenceCompositionEnabled)
         defaults.set(snapshot.contextNextWordPredictionEnabled, forKey: Key.contextNextWordPredictionEnabled)
+        defaults.set(snapshot.showEnglishGloss, forKey: Key.showEnglishGloss)
+        defaults.set(snapshot.showPhonetic, forKey: Key.showPhonetic)
+        defaults.set(snapshot.candidateTranslationEnabled, forKey: Key.candidateTranslationEnabled)
+        defaults.set(snapshot.translationTargetLanguage.rawValue, forKey: Key.translationTargetLanguage)
+        defaults.set(snapshot.onlineTranslationProvider.rawValue, forKey: Key.onlineTranslationProvider)
+        defaults.set(
+            FengYuSettingsSnapshot.normalizedTranslationEndpoint(snapshot.onlineTranslationEndpoint),
+            forKey: Key.onlineTranslationEndpoint
+        )
+        defaults.set(
+            FengYuSettingsSnapshot.normalizedTranslationEndpoint(snapshot.deepLTranslationEndpoint),
+            forKey: Key.deepLTranslationEndpoint
+        )
+        defaults.set(
+            FengYuSettingsSnapshot.normalizedTranslationModel(snapshot.onlineTranslationModel),
+            forKey: Key.onlineTranslationModel
+        )
+        defaults.set(snapshot.preferOnlineTranslation, forKey: Key.preferOnlineTranslation)
         defaults.set(snapshot.candidateOrientation.rawValue, forKey: Key.orientation)
         defaults.set(snapshot.colorScheme.rawValue, forKey: Key.colorScheme)
         defaults.set(snapshot.candidateLayoutDensity.rawValue, forKey: Key.layoutDensity)

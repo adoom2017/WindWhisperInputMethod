@@ -108,8 +108,16 @@ embedded_documentation="$release_app/Contents/Resources/Documentation"
 /bin/cp "$project_root/docs/KNOWN_ISSUES.md" "$embedded_documentation/KNOWN_ISSUES.md"
 
 if [[ "$mode" == "local" ]]; then
+    if [[ -f "$release_app/Contents/Frameworks/libonnxruntime.dylib" ]]; then
+        /usr/bin/codesign --force --sign - "$release_app/Contents/Frameworks/libonnxruntime.dylib"
+    fi
     /usr/bin/codesign --force --sign - "$release_app"
 else
+    if [[ -f "$release_app/Contents/Frameworks/libonnxruntime.dylib" ]]; then
+        /usr/bin/codesign \
+            --force --options runtime --timestamp --sign "$app_identity" \
+            "$release_app/Contents/Frameworks/libonnxruntime.dylib"
+    fi
     /usr/bin/codesign \
         --force --options runtime --timestamp --sign "$app_identity" \
         "$release_app/Contents/MacOS/windwhisper"

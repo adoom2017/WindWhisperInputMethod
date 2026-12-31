@@ -52,6 +52,20 @@ FY_API int fy_engine_set_user_data_path(fy_engine *engine, const char *path, siz
 FY_API int fy_engine_set_device_id(fy_engine *engine, const char *device_id, size_t length);
 // Force rescanning user frequency shards in the configured user data directory.
 FY_API void fy_engine_reload_user_frequency(fy_engine *engine);
+// Loads an offline zh-en TSV glossary into the engine (0 on failure, 1 on success).
+FY_API int fy_engine_load_translation_glossary(fy_engine *engine,
+                                             const char *tsv_utf8,
+                                             size_t length);
+// Looks up offline English translations for `zh_utf8` (Simplified or Traditional).
+// Writes string views owned by the loaded glossary and returns the item count.
+FY_API size_t fy_engine_lookup_translations(fy_engine *engine,
+                                            const char *zh_utf8,
+                                            size_t zh_len,
+                                            const char **out_translations,
+                                            size_t *out_translation_lens,
+                                            const char **out_phonetics,
+                                            size_t *out_phonetic_lens,
+                                            size_t max_results);
 FY_API void fy_engine_destroy(fy_engine *engine);
 FY_API fy_session *fy_session_create(fy_engine *engine);
 FY_API void fy_session_destroy(fy_session *session);
@@ -70,7 +84,8 @@ FY_API void fy_session_note_host_text(fy_session *session, const char *text, siz
 // and the per-key Chinese forms "punct_bracket" ([ ] → 【】), "punct_angle"
 // (< > → 《》), "punct_backslash" (\ → 、), "punct_caret" (^ → ……),
 // "punct_underscore" (_ → ——), all on by default, plus "punct_yuan"
-// ($ → ￥), off by default.
+// ($ → ￥), off by default, and offline candidate gloss options
+// "show_english_gloss" / "show_phonetic" (both off by default).
 FY_API int fy_session_set_option(fy_session *session, const char *name, size_t name_len, int value);
 FY_API int fy_session_select_schema(fy_session *session, const char *schema, size_t schema_len);
 FY_API int fy_session_snapshot(fy_session *session, fy_snapshot *out);

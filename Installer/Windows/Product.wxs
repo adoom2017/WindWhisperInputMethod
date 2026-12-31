@@ -24,6 +24,7 @@
     <Feature Id="Main" Title="风语输入法" Level="1">
       <ComponentRef Id="EngineComponent" />
       <ComponentRef Id="DictionaryComponent" />
+      <ComponentRef Id="GlossaryComponent" />
       <ComponentRef Id="TsfComponent" />
       <ComponentRef Id="RegistrationComponent" />
     </Feature>
@@ -35,6 +36,10 @@
     <Component Id="DictionaryComponent" Directory="INSTALLFOLDER" Bitness="always64"
                Guid="D6D7F34C-8BE3-4BD0-9D63-5100F5F8D90E">
       <File Id="DictionaryFile" Source="$(var.SourceDir)\fy.dict.yaml" />
+    </Component>
+    <Component Id="GlossaryComponent" Directory="INSTALLFOLDER" Bitness="always64"
+               Guid="3C8F7E84-49A1-4F26-9C22-B4B5F49E6F1A">
+      <File Id="GlossaryFile" Source="$(var.SourceDir)\zh-en.tsv" />
     </Component>
     <Component Id="TsfComponent" Directory="INSTALLFOLDER" Bitness="always64"
                Guid="8D6FFEE5-9C36-4D54-B19E-8C671712E34C">

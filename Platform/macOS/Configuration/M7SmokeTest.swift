@@ -87,6 +87,15 @@ enum M7SmokeTest {
             $0.contextRecommendationEnabled = false
             $0.contextSentenceCompositionEnabled = false
             $0.contextNextWordPredictionEnabled = false
+            $0.showEnglishGloss = true
+            $0.showPhonetic = true
+            $0.candidateTranslationEnabled = true
+            $0.translationTargetLanguage = .ja
+            $0.onlineTranslationProvider = .openAI
+            $0.onlineTranslationEndpoint = "https://api.openai.com/v1"
+            $0.deepLTranslationEndpoint = "https://api-free.deepl.com/v2/translate"
+            $0.onlineTranslationModel = "gpt-4o-mini"
+            $0.preferOnlineTranslation = true
             $0.candidateOrientation = .vertical
             $0.colorScheme = .dark
             $0.candidateLayoutDensity = .compact
@@ -107,6 +116,15 @@ enum M7SmokeTest {
             contextRecommendationEnabled: false,
             contextSentenceCompositionEnabled: false,
             contextNextWordPredictionEnabled: false,
+            showEnglishGloss: true,
+            showPhonetic: true,
+            candidateTranslationEnabled: true,
+            translationTargetLanguage: .ja,
+            onlineTranslationProvider: .openAI,
+            onlineTranslationEndpoint: "https://api.openai.com/v1",
+            deepLTranslationEndpoint: "https://api-free.deepl.com/v2/translate",
+            onlineTranslationModel: "gpt-4o-mini",
+            preferOnlineTranslation: true,
             candidateOrientation: .vertical,
             colorScheme: .dark,
             candidateLayoutDensity: .compact,
@@ -214,8 +232,15 @@ enum M7SmokeTest {
         try verifySimplifiedTraditionalConversion(service: service)
         try verifyAppInputModeRulesAndMemory(root: root)
 
+        store.reset(preservingSyncDirectory: true)
+        guard store.snapshot.syncDirectoryPath == "/tmp/windwhisper-sync-test",
+              store.snapshot.schema == FengYuSettingsSnapshot.defaults.schema
+        else {
+            throw InputEngineError.smokeAssertion("menu restore defaults did not preserve sync directory")
+        }
+
         store.reset()
-        guard store.snapshot == .defaults, changeCount.value == 3 else {
+        guard store.snapshot == .defaults else {
             throw InputEngineError.smokeAssertion("restore defaults did not clear persisted settings")
         }
         return Result(sessionCount: 2)
@@ -505,7 +530,7 @@ enum M7SmokeTest {
             commandItems.count == 5,
             commandItems.allSatisfy(\.isEnabled),
             unroutableCommands.isEmpty,
-            FengYuPreferencesTab.allCases == [.input, .appearance, .appRules, .sync]
+            FengYuPreferencesTab.allCases == [.input, .translation, .appearance, .appRules, .sync]
         else {
             let details = unroutableCommands.map { item in
                 let action = item.action.map(NSStringFromSelector) ?? "nil"

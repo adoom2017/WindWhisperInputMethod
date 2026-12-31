@@ -35,7 +35,16 @@ if [[ ! "$marketing_version" =~ ^[0-9]+\.[0-9]+(\.[0-9]+)?$ ]]; then
 fi
 
 if [[ ! -f "$project_root/Resources/ContextModel/laya.mini.w4.onnx" \
+    || ! -f "$project_root/Resources/ContextModel/tokenizer.json" \
+    || ! -f "$project_root/Resources/ContextModel/tokenizer.candidates.json" \
+    || ! -f "$project_root/Resources/ContextModel/unified_vocab.json" \
+    || ! -f "$project_root/Resources/ContextModel/next_rows.json" \
+    || ! -f "$project_root/Vendor/onnxruntime/include/onnxruntime_c_api.h" \
     || ! -f "$project_root/Vendor/onnxruntime/lib/libonnxruntime.dylib" ]]; then
+    "$project_root/Scripts/fetch-context-model.sh"
+fi
+ort_arches="$(/usr/bin/lipo -archs "$project_root/Vendor/onnxruntime/lib/libonnxruntime.dylib" 2>/dev/null || true)"
+if [[ "$ort_arches" != *arm64* || "$ort_arches" != *x86_64* ]]; then
     "$project_root/Scripts/fetch-context-model.sh"
 fi
 

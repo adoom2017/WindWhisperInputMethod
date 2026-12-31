@@ -143,8 +143,13 @@ final class CandidateWindowCoordinator {
         panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .transient]
     }
 
-    func update(menu: MenuSnapshot, anchorRect: NSRect, clientWindowLevel: CGWindowLevel) {
-        let model = CandidateWindowModel(menu: menu)
+    func update(
+        menu: MenuSnapshot,
+        anchorRect: NSRect,
+        clientWindowLevel: CGWindowLevel,
+        preedit: String? = nil
+    ) {
+        let model = CandidateWindowModel(menu: menu, preedit: preedit)
         guard !model.entries.isEmpty, anchorRect.isUsableCandidateAnchor else {
             hide()
             return
@@ -490,7 +495,7 @@ final class CandidateListView: NSView {
 
         // The candidate text and recommended star keep priority; the comment
         // follows directly and takes whatever width is left, truncating first.
-        let nonCommentWidth = contentWidth - starTotalWidth
+        let nonCommentWidth = max(contentWidth - starTotalWidth, 0)
         var commentWidth: CGFloat = 0
         if !comment.isEmpty, textNaturalWidth + commentGap + commentNaturalWidth > nonCommentWidth {
             commentWidth = min(commentNaturalWidth, max(nonCommentWidth * 0.36, 24))

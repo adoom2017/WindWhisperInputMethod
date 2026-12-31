@@ -200,19 +200,26 @@ CandidateLayoutResult ComputeCandidateLayout(
             if (m.comment_width > 0) {
                 full_w += comment_gap + m.comment_width;
             }
+            const int bounded_candidate = (std::min)(candidate_w, max_item_w);
             item_widths.push_back(
-                (std::max)({min_item_w, candidate_w, (std::min)(full_w, max_item_w)}));
+                (std::max)({min_item_w, bounded_candidate,
+                            (std::min)(full_w, max_item_w)}));
         }
 
         const int gaps =
             item_gap * static_cast<int>(item_widths.empty() ? 0 : item_widths.size() - 1);
         const int fixed = panel_pad * 2 + gaps + pager_w;
         const int available = (std::max)(0, max_work_width - fixed);
+        const int primary_floor = (std::max)(min_item_w, (available * 45) / 100);
         while (std::accumulate(item_widths.begin(), item_widths.end(), 0) > available) {
             auto widest = item_widths.size() > 1
                               ? std::max_element(item_widths.begin() + 1, item_widths.end())
                               : item_widths.end();
-            if (widest == item_widths.end() || *widest <= min_item_w) {
+            const int secondary_floor =
+                (item_widths.size() > 1 && item_widths[0] > primary_floor)
+                    ? (std::max)(min_item_w, available / static_cast<int>(item_widths.size()))
+                    : min_item_w;
+            if (widest == item_widths.end() || *widest <= secondary_floor) {
                 widest = std::max_element(item_widths.begin(), item_widths.end());
                 if (widest == item_widths.end() || *widest <= min_item_w) break;
             }

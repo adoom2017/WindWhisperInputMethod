@@ -20,16 +20,37 @@ final class ContextModelManager: @unchecked Sendable {
         label: "com.windwhisper.contextModel",
         qos: .userInitiated
     )
+    private static let idleUnloadSeconds: TimeInterval = 300
+
     private let lock = NSLock()
     private var modelHandle: OpaquePointer?
+    private var enabled = true
     private var loadAttempted = false
     private var lastLoadError: String?
+    private var pendingRerankWorkItem: DispatchWorkItem?
     private var pendingCompositionWorkItem: DispatchWorkItem?
     private var pendingPredictionWorkItem: DispatchWorkItem?
-    private var latestCompositionGeneration: UInt64 = 0
-    private var latestPredictionGeneration: UInt64 = 0
+    private var rerankToken: UInt64 = 0
+    private var compositionToken: UInt64 = 0
+    private var predictionToken: UInt64 = 0
+    private var idleTimer: DispatchSourceTimer?
+    private var memoryPressureSource: DispatchSourceMemoryPressure?
+
+    private init() {
+        let source = DispatchSource.makeMemoryPressureSource(
+            eventMask: [.warning, .critical],
+            queue: queue
+        )
+        source.setEventHandler { [weak self] in
+            self?.unloadOnQueue(reason: "system memory pressure")
+        }
+        source.resume()
+        memoryPressureSource = source
+    }
 
     deinit {
+        idleTimer?.cancel()
+        memoryPressureSource?.cancel()
         if let modelHandle {
             fy_context_model_destroy(modelHandle)
         }
@@ -75,10 +96,11 @@ final class ContextModelManager: @unchecked Sendable {
 
     func warmUpIfEnabled() {
         let settings = FengYuSettingsStore.shared.snapshot
-        guard settings.contextRecommendationEnabled
+        let shouldEnable = settings.contextRecommendationEnabled
             || settings.contextSentenceCompositionEnabled
             || settings.contextNextWordPredictionEnabled
-        else {
+        setEnabled(shouldEnable)
+        guard shouldEnable else {
             return
         }
         queue.async { [weak self] in
@@ -86,17 +108,81 @@ final class ContextModelManager: @unchecked Sendable {
         }
     }
 
-    @discardableResult
-    func ensureLoadedSync() -> Bool {
-        queue.sync {
-            ensureLoaded() != nil
+    func setEnabled(_ isEnabled: Bool) {
+        var handleToCancel: OpaquePointer?
+        var shouldUnload = false
+        lock.lock()
+        let wasEnabled = enabled
+        enabled = isEnabled
+        if isEnabled && !wasEnabled {
+            // Allow fresh load attempts if resources were fixed or re-enabled.
+            loadAttempted = false
+        } else if !isEnabled {
+            rerankToken &+= 1
+            compositionToken &+= 1
+            predictionToken &+= 1
+            pendingRerankWorkItem?.cancel()
+            pendingRerankWorkItem = nil
+            pendingCompositionWorkItem?.cancel()
+            pendingCompositionWorkItem = nil
+            pendingPredictionWorkItem?.cancel()
+            pendingPredictionWorkItem = nil
+            handleToCancel = modelHandle
+            shouldUnload = modelHandle != nil
+        }
+        if let handleToCancel {
+            fy_context_model_cancel(handleToCancel)
+        }
+        lock.unlock()
+
+        if shouldUnload {
+            queue.async { [weak self] in
+                self?.unloadOnQueue(reason: "all offline AI settings disabled")
+            }
         }
     }
 
-    private func ensureLoaded() -> OpaquePointer? {
+    @discardableResult
+    func ensureLoadedSync() -> Bool {
+        queue.sync {
+            ensureLoaded(forceEvenIfDisabled: true) != nil
+        }
+    }
+
+    private func unloadOnQueue(reason: String) {
+        idleTimer?.cancel()
+        idleTimer = nil
         lock.lock()
+        let handleToDestroy = modelHandle
+        modelHandle = nil
+        loadAttempted = false
+        lock.unlock()
+        if let handleToDestroy {
+            fy_context_model_destroy(handleToDestroy)
+            logger.notice("ContextModel unloaded (\(reason, privacy: .public))")
+        }
+    }
+
+    private func resetIdleTimerOnQueue() {
+        idleTimer?.cancel()
+        let timer = DispatchSource.makeTimerSource(queue: queue)
+        timer.schedule(deadline: .now() + Self.idleUnloadSeconds)
+        timer.setEventHandler { [weak self] in
+            self?.unloadOnQueue(reason: "idle timeout")
+        }
+        timer.resume()
+        idleTimer = timer
+    }
+
+    private func ensureLoaded(forceEvenIfDisabled: Bool = false) -> OpaquePointer? {
+        lock.lock()
+        if !enabled && !forceEvenIfDisabled {
+            lock.unlock()
+            return nil
+        }
         if let handle = modelHandle {
             lock.unlock()
+            resetIdleTimerOnQueue()
             return handle
         }
         if loadAttempted {
@@ -105,6 +191,15 @@ final class ContextModelManager: @unchecked Sendable {
         }
         loadAttempted = true
         lock.unlock()
+
+        if #available(macOS 13.4, *) {
+            // Bundled libonnxruntime 1.23.2 targets macOS 13.4+.
+        } else {
+            lock.lock()
+            lastLoadError = "ContextModel requires macOS 13.4 or later."
+            lock.unlock()
+            return nil
+        }
 
         guard let paths = Self.resolveResourcePaths() else {
             lock.lock()
@@ -125,10 +220,11 @@ final class ContextModelManager: @unchecked Sendable {
         }
 
         lock.lock()
-        defer { lock.unlock() }
         if let created {
             modelHandle = created
             lastLoadError = nil
+            lock.unlock()
+            resetIdleTimerOnQueue()
             logger.notice("ContextModel ready (CPU threads=\(threads, privacy: .public))")
             return created
         } else {
@@ -136,32 +232,70 @@ final class ContextModelManager: @unchecked Sendable {
             let bytes = errorBuffer.prefix(errLen).map { UInt8(bitPattern: $0) }
             let message = String(decoding: bytes, as: UTF8.self)
             lastLoadError = message.isEmpty ? "Unknown error loading ContextModel" : message
+            lock.unlock()
             logger.error("ContextModel failed to load: \(self.lastLoadError ?? "", privacy: .public)")
             return nil
         }
     }
 
-    /// Synchronously reranks homophone/same-length candidates if the model is
-    /// already warm in memory. Only inspects candidates when context is helpful.
-    func rerankIfLoaded(
+    /// Asynchronously reranks homophone/same-length candidates on the isolated
+    /// background queue so keystrokes never block the IMKit main thread.
+    func scheduleRerank(
         context: String,
         syllables: [String],
         candidates: [String],
-        isTraditional: Bool
-    ) -> RerankResult? {
-        guard candidates.count >= 2 else { return nil }
-        lock.lock()
-        let handle = modelHandle
-        lock.unlock()
-        guard let handle else { return nil }
+        isTraditional: Bool,
+        completion: @escaping @Sendable (RerankResult?) -> Void
+    ) {
+        cancelRerank()
+        guard candidates.count >= 2,
+              !context.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        else {
+            return
+        }
 
-        return scoreCandidates(
-            handle: handle,
-            context: context,
-            syllables: syllables,
-            candidates: candidates,
-            isTraditional: isTraditional
-        )
+        lock.lock()
+        guard enabled else {
+            lock.unlock()
+            return
+        }
+        rerankToken &+= 1
+        let expectedToken = rerankToken
+        let workItem = DispatchWorkItem { [weak self] in
+            guard let self else { return }
+            self.lock.lock()
+            let stillCurrent = self.rerankToken == expectedToken && self.enabled
+            self.lock.unlock()
+            guard stillCurrent, let handle = self.ensureLoaded() else { return }
+            let result = self.scoreCandidates(
+                handle: handle,
+                context: context,
+                syllables: syllables,
+                candidates: candidates,
+                isTraditional: isTraditional
+            )
+            self.resetIdleTimerOnQueue()
+            self.lock.lock()
+            let matchesAfter = self.rerankToken == expectedToken && self.enabled
+            self.lock.unlock()
+            guard matchesAfter else { return }
+            completion(result)
+        }
+        pendingRerankWorkItem = workItem
+        lock.unlock()
+
+        queue.async(execute: workItem)
+    }
+
+    func cancelRerank() {
+        lock.lock()
+        rerankToken &+= 1
+        pendingRerankWorkItem?.cancel()
+        pendingRerankWorkItem = nil
+        if let modelHandle {
+            fy_context_model_cancel(modelHandle)
+        }
+        lock.unlock()
     }
 
     /// Synchronously loads (if needed) and scores candidates — used in smoke tests
@@ -174,7 +308,7 @@ final class ContextModelManager: @unchecked Sendable {
     ) -> [(text: String, score: Float)]? {
         guard !candidates.isEmpty else { return nil }
         return queue.sync {
-            guard let handle = ensureLoaded() else { return nil }
+            guard let handle = ensureLoaded(forceEvenIfDisabled: true) else { return nil }
             guard let scores = runChoose(
                 handle: handle,
                 context: context,
@@ -184,6 +318,7 @@ final class ContextModelManager: @unchecked Sendable {
             ) else {
                 return nil
             }
+            resetIdleTimerOnQueue()
             return zip(candidates, scores)
                 .map { (text: $0.0, score: $0.1) }
                 .sorted { $0.score > $1.score }
@@ -199,8 +334,8 @@ final class ContextModelManager: @unchecked Sendable {
     ) -> [(text: String, score: Float)]? {
         guard !units.isEmpty else { return nil }
         return queue.sync {
-            guard let handle = ensureLoaded() else { return nil }
-            return runCompose(
+            guard let handle = ensureLoaded(forceEvenIfDisabled: true) else { return nil }
+            let result = runCompose(
                 handle: handle,
                 context: context,
                 units: units,
@@ -208,6 +343,8 @@ final class ContextModelManager: @unchecked Sendable {
                 maxResults: maxResults,
                 beamSize: beamSize
             )
+            resetIdleTimerOnQueue()
+            return result
         }
     }
 
@@ -222,8 +359,8 @@ final class ContextModelManager: @unchecked Sendable {
     ) -> [(text: String, prob: Float)]? {
         guard !left.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
         return queue.sync {
-            guard let handle = ensureLoaded() else { return nil }
-            return runNextWords(
+            guard let handle = ensureLoaded(forceEvenIfDisabled: true) else { return nil }
+            let result = runNextWords(
                 handle: handle,
                 left: left,
                 right: right,
@@ -233,6 +370,8 @@ final class ContextModelManager: @unchecked Sendable {
                 beamSize: beamSize,
                 minChars: minChars
             )
+            resetIdleTimerOnQueue()
+            return result
         }
     }
 
@@ -240,7 +379,6 @@ final class ContextModelManager: @unchecked Sendable {
         context: String,
         units: [(kind: String, syllable: String)],
         isTraditional: Bool,
-        generation: UInt64,
         delayMilliseconds: Int = 60,
         completion: @escaping @Sendable ([(text: String, score: Float)]?) -> Void
     ) {
@@ -248,11 +386,16 @@ final class ContextModelManager: @unchecked Sendable {
         guard units.count >= 3, units.count <= 24 else { return }
 
         lock.lock()
-        latestCompositionGeneration = generation
+        guard enabled else {
+            lock.unlock()
+            return
+        }
+        compositionToken &+= 1
+        let expectedToken = compositionToken
         let workItem = DispatchWorkItem { [weak self] in
             guard let self else { return }
             self.lock.lock()
-            let stillCurrent = self.latestCompositionGeneration == generation
+            let stillCurrent = self.compositionToken == expectedToken && self.enabled
             self.lock.unlock()
             guard stillCurrent, let handle = self.ensureLoaded() else { return }
             let composed = self.runCompose(
@@ -263,8 +406,9 @@ final class ContextModelManager: @unchecked Sendable {
                 maxResults: 3,
                 beamSize: 8
             )
+            self.resetIdleTimerOnQueue()
             self.lock.lock()
-            let matchesAfter = self.latestCompositionGeneration == generation
+            let matchesAfter = self.compositionToken == expectedToken && self.enabled
             self.lock.unlock()
             guard matchesAfter else { return }
             completion(composed)
@@ -277,9 +421,12 @@ final class ContextModelManager: @unchecked Sendable {
 
     func cancelComposition() {
         lock.lock()
-        latestCompositionGeneration &+= 1
+        compositionToken &+= 1
         pendingCompositionWorkItem?.cancel()
         pendingCompositionWorkItem = nil
+        if let modelHandle {
+            fy_context_model_cancel(modelHandle)
+        }
         lock.unlock()
     }
 
@@ -288,21 +435,32 @@ final class ContextModelManager: @unchecked Sendable {
         right: String?,
         isTraditional: Bool,
         usesASCIIPunctuation: Bool,
-        generation: UInt64,
         completion: @escaping @Sendable ([String]) -> Void
     ) {
         cancelNextWords()
         let trimmed = left.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return }
+        guard !trimmed.isEmpty else {
+            completion([])
+            return
+        }
 
         lock.lock()
-        latestPredictionGeneration = generation
+        guard enabled else {
+            lock.unlock()
+            completion([])
+            return
+        }
+        predictionToken &+= 1
+        let expectedToken = predictionToken
         let workItem = DispatchWorkItem { [weak self] in
             guard let self else { return }
             self.lock.lock()
-            let stillCurrent = self.latestPredictionGeneration == generation
+            let stillCurrent = self.predictionToken == expectedToken && self.enabled
             self.lock.unlock()
-            guard stillCurrent, let handle = self.ensureLoaded() else { return }
+            guard stillCurrent, let handle = self.ensureLoaded() else {
+                completion([])
+                return
+            }
             guard let raw = self.runNextWords(
                 handle: handle,
                 left: left,
@@ -313,15 +471,18 @@ final class ContextModelManager: @unchecked Sendable {
                 beamSize: 8,
                 minChars: 1
             ) else {
+                self.resetIdleTimerOnQueue()
+                completion([])
                 return
             }
+            self.resetIdleTimerOnQueue()
             let filtered = Self.filterPredictions(
                 raw,
                 usesASCIIPunctuation: usesASCIIPunctuation,
                 limit: 5
             )
             self.lock.lock()
-            let matchesAfter = self.latestPredictionGeneration == generation
+            let matchesAfter = self.predictionToken == expectedToken && self.enabled
             self.lock.unlock()
             guard matchesAfter else { return }
             completion(filtered)
@@ -334,9 +495,12 @@ final class ContextModelManager: @unchecked Sendable {
 
     func cancelNextWords() {
         lock.lock()
-        latestPredictionGeneration &+= 1
+        predictionToken &+= 1
         pendingPredictionWorkItem?.cancel()
         pendingPredictionWorkItem = nil
+        if let modelHandle {
+            fy_context_model_cancel(modelHandle)
+        }
         lock.unlock()
     }
 
@@ -354,7 +518,7 @@ final class ContextModelManager: @unchecked Sendable {
         var results = [String]()
         var markCount = 0
         for item in raw where item.prob >= threshold {
-            let isMark = item.text.count == 1 && !item.text.unicodeScalars.contains {
+            let isMark = !item.text.isEmpty && !item.text.unicodeScalars.contains {
                 CharacterSet.alphanumerics.contains($0)
                     || ($0.value >= 0x4E00 && $0.value <= 0x9FFF)
             }
@@ -378,8 +542,15 @@ final class ContextModelManager: @unchecked Sendable {
         case "！": "!"
         case "：": ":"
         case "；": ";"
+        case "、": "\\"
+        case "“", "”": "\""
+        case "‘", "’": "'"
         case "（": "("
         case "）": ")"
+        case "《": "<"
+        case "》": ">"
+        case "……", "…": "..."
+        case "——", "—": "--"
         default: mark
         }
     }
@@ -391,14 +562,13 @@ final class ContextModelManager: @unchecked Sendable {
         candidates: [String],
         isTraditional: Bool
     ) -> RerankResult? {
-        guard let first = candidates.first else { return nil }
-        let targetLength = first.count
-        let pool: [String]
-        if !syllables.isEmpty {
-            pool = Array(candidates.filter { $0.count == targetLength }.prefix(10))
-        } else {
-            pool = Array(candidates.prefix(8))
+        guard !context.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+              let first = candidates.first
+        else {
+            return nil
         }
+        let targetLength = first.count
+        let pool = Array(candidates.filter { $0.count == targetLength }.prefix(10))
         guard pool.count >= 2, pool.first == first else {
             return nil
         }

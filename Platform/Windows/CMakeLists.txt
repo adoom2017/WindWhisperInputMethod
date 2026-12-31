@@ -9,6 +9,7 @@ if(WIN32)
     TSF/FengYuResources.rc
     TSF/FengYuTextService.def
     TSF/WindowsKeyMapper.cpp
+    TSF/WindowsTranslationClient.cpp
     TSF/InputModeIcon.cpp
     CandidateWindow/CandidateLayout.cpp
     CandidateWindow/CandidateWindow.cpp
@@ -17,9 +18,10 @@ if(WIN32)
     Settings/CustomPhraseEditor.cpp
     Settings/CustomPhraseStore.cpp
     Settings/CustomPhraseSync.cpp
-    Settings/SettingsStore.cpp)
+    Settings/SettingsStore.cpp
+    Settings/TranslationSecretStore.cpp)
   target_include_directories(fy_tsf PRIVATE ${CMAKE_CURRENT_LIST_DIR}/../../Core/include)
-  target_link_libraries(fy_tsf PRIVATE fy_engine_tsf ole32 oleaut32 advapi32 user32 gdi32 comctl32 comdlg32 shell32 dwmapi uxtheme uuid)
+  target_link_libraries(fy_tsf PRIVATE fy_engine_tsf ole32 oleaut32 advapi32 user32 gdi32 comctl32 comdlg32 shell32 dwmapi uxtheme uuid winhttp crypt32)
   set_property(TARGET fy_tsf PROPERTY MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
   set_target_properties(fy_tsf PROPERTIES OUTPUT_NAME "fy_tsf")
   add_custom_command(TARGET fy_tsf POST_BUILD
@@ -38,8 +40,8 @@ if(WIN32)
   add_executable(fy_windows_key_mapper_test TSF/WindowsKeyMapper.cpp TSF/WindowsKeyMapperTest.cpp)
   add_test(NAME windows_key_mapper COMMAND fy_windows_key_mapper_test)
 
-  add_executable(fy_custom_phrase_store_test Settings/CustomPhraseStore.cpp Settings/CustomPhraseSync.cpp Settings/SettingsStore.cpp Settings/AppModeRules.cpp CandidateWindow/CandidateLayout.cpp Settings/CustomPhraseStoreTest.cpp)
-  target_link_libraries(fy_custom_phrase_store_test PRIVATE advapi32 ole32)
+  add_executable(fy_custom_phrase_store_test Settings/CustomPhraseStore.cpp Settings/CustomPhraseSync.cpp Settings/SettingsStore.cpp Settings/TranslationSecretStore.cpp Settings/AppModeRules.cpp CandidateWindow/CandidateLayout.cpp Settings/CustomPhraseStoreTest.cpp)
+  target_link_libraries(fy_custom_phrase_store_test PRIVATE advapi32 ole32 crypt32)
   add_test(NAME custom_phrase_store COMMAND fy_custom_phrase_store_test)
 
   add_executable(fy_custom_phrase_sync_test Settings/CustomPhraseSync.cpp Settings/CustomPhraseSyncTest.cpp)

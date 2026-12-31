@@ -29,8 +29,11 @@ final class ContextReader: @unchecked Sendable {
         "co.zeit.hyper",
         "org.tabby",
         "com.1password.1password",
+        "com.agilebits.onepassword7",
         "com.bitwarden.desktop",
+        "org.keepassxc.keepassxc",
         "com.apple.keychainaccess",
+        "com.apple.Passwords",
     ]
 
     private let lock = NSLock()
@@ -111,15 +114,17 @@ final class ContextReader: @unchecked Sendable {
             let length = min(anchorLocation, Self.maximumLeftUTF16Units)
             let range = NSRange(location: anchorLocation - length, length: length)
             if let extracted = client.attributedSubstring(from: range)?.string, !extracted.isEmpty {
-                left = extracted
+                left = Self.trimLeadingUnpairedLowSurrogate(extracted)
             }
         }
 
         var right: String?
         if readRight, selectedRange.length == 0 {
             let rightStart: Int
-            if markedRange.location != NSNotFound, markedRange.length != NSNotFound,
-                markedRange.location < Int.max / 2
+            if markedRange.location != NSNotFound,
+               markedRange.length != NSNotFound,
+               markedRange.location < Int.max / 2,
+               markedRange.length < Int.max / 2
             {
                 rightStart = NSMaxRange(markedRange)
             } else {
@@ -131,7 +136,10 @@ final class ContextReader: @unchecked Sendable {
                 if rightLen > 0 {
                     let range = NSRange(location: rightStart, length: rightLen)
                     if let tail = client.attributedSubstring(from: range)?.string, !tail.isEmpty {
-                        right = tail
+                        let cleaned = Self.trimTrailingUnpairedHighSurrogate(tail)
+                        if !cleaned.isEmpty {
+                            right = cleaned
+                        }
                     }
                 }
             }
@@ -141,5 +149,21 @@ final class ContextReader: @unchecked Sendable {
             left = fallback
         }
         return ContextSnapshot(left: left, right: right, isSecureOrRestricted: false)
+    }
+
+    private static func trimLeadingUnpairedLowSurrogate(_ string: String) -> String {
+        var units = ArraySlice(string.utf16)
+        while let first = units.first, (0xDC00...0xDFFF).contains(first) {
+            units = units.dropFirst()
+        }
+        return String(decoding: units, as: UTF16.self)
+    }
+
+    private static func trimTrailingUnpairedHighSurrogate(_ string: String) -> String {
+        var units = ArraySlice(string.utf16)
+        while let last = units.last, (0xD800...0xDBFF).contains(last) {
+            units = units.dropLast()
+        }
+        return String(decoding: units, as: UTF16.self)
     }
 }

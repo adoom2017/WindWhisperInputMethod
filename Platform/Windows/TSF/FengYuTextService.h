@@ -11,6 +11,7 @@
 
 #include "../CandidateWindow/CandidateLayout.h"
 #include "../Settings/AppModeRules.h"
+#include "../Settings/SettingsStore.h"
 #include "FengYuGuids.h"
 #include "WindowsKeyMapper.h"
 
@@ -57,6 +58,18 @@ private:
     void PageCandidatesFromWindow(int delta);
     bool ApplySnapshotToContext(ITfContext *context,
                                 const std::shared_ptr<FengYuContextSession> &session);
+    void CreateTranslationMarshalWindow();
+    void DestroyTranslationMarshalWindow();
+    bool TriggerCandidateTranslation(ITfContext *context);
+    void RenderTranslationPicker(const std::shared_ptr<FengYuContextSession> &session);
+    void ExitTranslationPicker(bool restore_candidates);
+    bool HandleTranslationPickerKey(ITfContext *context, WPARAM virtual_key,
+                                    bool is_test_only);
+    void SelectTranslationItem(size_t visible_index);
+    void PageTranslationPicker(int delta);
+    static LRESULT CALLBACK TranslationMarshalWndProc(HWND window, UINT message,
+                                                      WPARAM wparam, LPARAM lparam);
+    void OnTranslationAsyncResult(LPARAM lparam);
     void ReloadAllSettings(bool apply_app_mode);
     void ReloadAppRulesIfChanged(bool force = false);
     void ApplyResolvedAppMode(bool allow_when_focused);
@@ -90,6 +103,10 @@ private:
     fengyu::AppModeRuleDocument app_rules_;
     std::optional<std::filesystem::file_time_type> app_rules_timestamp_;
     fengyu::CandidateAppearance appearance_;
+    fengyu::TranslationSettings translation_settings_;
+    HWND translation_marshal_hwnd_ = nullptr;
+    struct TranslationPickerState;
+    std::unique_ptr<TranslationPickerState> translation_picker_;
     FyShiftTapState shift_tap_;
     std::unique_ptr<FengYuTextServiceState> state_;
 };

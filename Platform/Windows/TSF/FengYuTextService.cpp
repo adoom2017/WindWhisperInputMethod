@@ -6,6 +6,7 @@
 #include "../Settings/CustomPhraseStore.h"
 #include "../Settings/CustomPhraseSync.h"
 #include "../Settings/SettingsStore.h"
+#include "WindowsTranslationClient.h"
 #include "WindowsKeyMapper.h"
 #include "InputModeIcon.h"
 #include "fy_engine.h"
@@ -33,6 +34,51 @@
 namespace {
 volatile LONG g_object_count = 0;
 volatile LONG g_server_lock_count = 0;
+
+constexpr wchar_t kTranslationMarshalClass[] =
+    L"WindWhisperTranslationMarshalWindow";
+constexpr UINT kMsgTranslationResult = WM_APP + 101;
+constexpr size_t kTranslationPageSize = 9;
+
+std::string LoadBundledTranslationGlossary() {
+    HMODULE module = nullptr;
+    if (!GetModuleHandleExW(
+            GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
+                GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+            reinterpret_cast<LPCWSTR>(&LoadBundledTranslationGlossary),
+            &module) ||
+        !module) {
+        return {};
+    }
+    wchar_t module_path[32768]{};
+    const DWORD len = GetModuleFileNameW(
+        module, module_path, static_cast<DWORD>(std::size(module_path)));
+    if (len == 0 || len >= std::size(module_path)) {
+        return {};
+    }
+    const std::filesystem::path path =
+        std::filesystem::path(std::wstring_view(module_path, len))
+            .parent_path() /
+        L"zh-en.tsv";
+    std::error_code ec;
+    if (!std::filesystem::exists(path, ec) || ec) {
+        return {};
+    }
+    std::ifstream input(path, std::ios::binary | std::ios::ate);
+    if (!input) {
+        return {};
+    }
+    const std::streamsize size = input.tellg();
+    if (size <= 0) {
+        return {};
+    }
+    std::string contents(static_cast<size_t>(size), '\0');
+    input.seekg(0, std::ios::beg);
+    if (!input.read(contents.data(), size)) {
+        return {};
+    }
+    return contents;
+}
 
 struct PunctuationOptionField {
     const char *option;
@@ -213,6 +259,10 @@ struct FengYuContextSession {
     fy_session *session = nullptr;
     ITfComposition *composition = nullptr;
     CandidateWindow *candidate_window = nullptr;
+    POINT last_candidate_point{0, 0};
+    UINT last_candidate_dpi = 96;
+    HWND last_candidate_owner = nullptr;
+    bool has_candidate_anchor = false;
 };
 
 class UserDataWatcher {
@@ -380,6 +430,11 @@ public:
                     if (!fy_engine_set_user_data_path(engine, user_data.data(), user_data.size())) {
                         DebugLog("user-frequency-storage-unavailable", E_FAIL);
                     }
+                    const std::string glossary = LoadBundledTranslationGlossary();
+                    if (!glossary.empty()) {
+                        fy_engine_load_translation_glossary(
+                            engine, glossary.data(), glossary.size());
+                    }
                 }
                 return engine;
             } catch (...) {
@@ -433,12 +488,44 @@ public:
         candidate_window_.SetActionCallbacks(std::move(on_select),
                                              std::move(on_page));
     }
+    void HideCandidateWindow() { candidate_window_.Hide(); }
+    std::vector<std::pair<std::string, std::string>> LookupTranslations(
+        std::string_view utf8_text, size_t max_results) {
+        std::vector<std::pair<std::string, std::string>> results;
+        if (utf8_text.empty() || max_results == 0) return results;
+        std::lock_guard<std::mutex> guard(engine_mutex_);
+        fy_engine *engine = ResolveEngineLocked();
+        if (!engine) return results;
+        const size_t cap = (std::min)(max_results, static_cast<size_t>(16));
+        const char *ptrs[16]{};
+        size_t lens[16]{};
+        const char *phon_ptrs[16]{};
+        size_t phon_lens[16]{};
+        const size_t found = fy_engine_lookup_translations(
+            engine, utf8_text.data(), utf8_text.size(), ptrs, lens, phon_ptrs,
+            phon_lens, cap);
+        results.reserve(found);
+        for (size_t i = 0; i < found; ++i) {
+            std::string text = (ptrs[i] && lens[i] > 0)
+                                   ? std::string(ptrs[i], lens[i])
+                                   : std::string{};
+            if (text.empty()) continue;
+            std::string phon = (phon_ptrs[i] && phon_lens[i] > 0)
+                                   ? std::string(phon_ptrs[i], phon_lens[i])
+                                   : std::string{};
+            results.emplace_back(std::move(text), std::move(phon));
+        }
+        return results;
+    }
     void SetPreferences(bool full_width, const FyPunctuationOptions &punctuation,
-                        bool traditional, bool auto_pair_punct) {
+                        bool traditional, bool auto_pair_punct,
+                        bool show_english_gloss, bool show_phonetic) {
         full_width_ = full_width;
         punctuation_ = punctuation;
         traditional_ = traditional;
         auto_pair_punct_ = auto_pair_punct;
+        show_english_gloss_ = show_english_gloss;
+        show_phonetic_ = show_phonetic;
         for (const auto &entry : sessions_) ApplyPreferences(entry.second->session);
     }
 
@@ -454,6 +541,10 @@ public:
                                   punctuation_.*item.field ? 1 : 0);
         }
         fy_session_set_option(session, "traditional", 11, traditional_ ? 1 : 0);
+        fy_session_set_option(session, "show_english_gloss", 18,
+                              show_english_gloss_ ? 1 : 0);
+        fy_session_set_option(session, "show_phonetic", 13,
+                              show_phonetic_ ? 1 : 0);
     }
 
     void NoteHostChar(ITfContext *context, char character) {
@@ -561,6 +652,10 @@ private:
 
     fy_engine *ResolveEngine() {
         std::lock_guard<std::mutex> guard(engine_mutex_);
+        return ResolveEngineLocked();
+    }
+
+    fy_engine *ResolveEngineLocked() {
         if (!engine_ && engine_future_.valid()) {
             try {
                 engine_ = engine_future_.get();
@@ -586,6 +681,8 @@ private:
     FyPunctuationOptions punctuation_;
     bool auto_pair_punct_ = false;
     bool traditional_ = false;
+    bool show_english_gloss_ = false;
+    bool show_phonetic_ = false;
 };
 
 class FengYuConfigureFunction final : public ITfFnConfigure {
@@ -978,7 +1075,8 @@ HRESULT ReplaceRangeAndMoveCaret(
 }
 
 void ShowCandidates(CandidateWindow &, ITfContext *, TfEditCookie,
-                    ITfComposition *, const fy_snapshot &);
+                    ITfComposition *, const fy_snapshot &,
+                    FengYuContextSession *session = nullptr);
 
 class FengYuCompositionSink final : public ITfCompositionSink {
 public:
@@ -1069,7 +1167,8 @@ public:
                 fy_snapshot snapshot{};
                 if (fy_session_snapshot(state_->session, &snapshot)) {
                     ShowCandidates(*state_->candidate_window, state_->context,
-                                   cookie, state_->composition, snapshot);
+                                   cookie, state_->composition, snapshot,
+                                   state_.get());
                 }
             }
         } else {
@@ -1232,8 +1331,26 @@ bool QueueEditSession(
 }
 }
 
+struct AsyncTranslationPayload {
+    uint64_t request_id = 0;
+    fengyu::OnlineTranslationResult result;
+};
+
+struct FengYuTextService::TranslationPickerState {
+    bool active = false;
+    bool loading = false;
+    bool selectable_items = false;
+    uint64_t request_id = 0;
+    ITfContext *context = nullptr;
+    std::string source_utf8;
+    std::vector<CandidateWindowItem> items;
+    size_t highlighted = 0;
+    size_t page = 0;
+};
+
 FengYuTextService::FengYuTextService()
     : current_process_(fengyu::CurrentProcessExecutableName()),
+      translation_picker_(std::make_unique<TranslationPickerState>()),
       state_(std::make_unique<FengYuTextServiceState>()) {
     InterlockedIncrement(&g_object_count);
     state_->SetCandidateCallbacks(
@@ -1244,7 +1361,8 @@ FengYuTextService::FengYuTextService()
 namespace {
 void ShowCandidates(
     CandidateWindow &window, ITfContext *context, TfEditCookie cookie,
-    ITfComposition *composition, const fy_snapshot &snapshot) {
+    ITfComposition *composition, const fy_snapshot &snapshot,
+    FengYuContextSession *session) {
     if (!context || !snapshot.is_composing || snapshot.candidate_count == 0) {
         DebugLog("candidate-hidden-no-data", S_OK,
                  static_cast<WPARAM>(snapshot.candidate_count));
@@ -1297,6 +1415,12 @@ void ShowCandidates(
         return;
     }
     const UINT dpi = owner ? GetDpiForWindow(owner) : 96;
+    if (session) {
+        session->last_candidate_point = point;
+        session->last_candidate_dpi = dpi;
+        session->last_candidate_owner = owner;
+        session->has_candidate_anchor = true;
+    }
     window.ShowAt(point, dpi, items, snapshot.highlighted, snapshot.page,
                   snapshot.page_count);
     DebugLog("candidate-show", HRESULT_FROM_WIN32(window.last_error()),
@@ -1387,6 +1511,7 @@ HRESULT FengYuTextService::ActivateEx(
     }
     if (SUCCEEDED(result)) {
         ReloadAllSettings(true);
+        CreateTranslationMarshalWindow();
         DebugLog("schema-loaded");
     }
     if (FAILED(result)) {
@@ -1398,6 +1523,8 @@ HRESULT FengYuTextService::ActivateEx(
 
 HRESULT FengYuTextService::Deactivate() {
     DebugLog("deactivate-begin");
+    ExitTranslationPicker(false);
+    DestroyTranslationMarshalWindow();
     if (thread_source_) {
         if (thread_event_sink_cookie_ != TF_INVALID_COOKIE) {
             thread_source_->UnadviseSink(thread_event_sink_cookie_);
@@ -1485,9 +1612,37 @@ HRESULT FengYuTextService::OnTestKeyDown(
         DebugLog("test-shift-down", S_OK, virtual_key, *eaten);
         return S_OK;
     }
+    if (translation_picker_ && translation_picker_->active) {
+        if (HandleTranslationPickerKey(context, virtual_key, true)) {
+            *eaten = TRUE;
+            DebugLog("test-translation-picker-key", S_OK, virtual_key, TRUE);
+            return S_OK;
+        }
+    }
+    if (!ascii_mode_ && translation_settings_.candidate_translation_enabled &&
+        virtual_key == VK_RETURN && KeyStateDown(VK_CONTROL) &&
+        !KeyStateDown(VK_MENU) && !KeyStateDown(VK_SHIFT) &&
+        !KeyStateDown(VK_LWIN) && !KeyStateDown(VK_RWIN)) {
+        if (const auto session = state_->Find(context)) {
+            fy_snapshot snapshot{};
+            if (fy_session_snapshot(session->session, &snapshot) &&
+                snapshot.is_composing && snapshot.candidate_count > 0 &&
+                snapshot.composition_len > 0 && snapshot.composition[0] != '=' &&
+                snapshot.composition[0] != ';') {
+                *eaten = TRUE;
+                DebugLog("test-translation-trigger", S_OK, virtual_key, TRUE);
+                return S_OK;
+            }
+        }
+    }
     uint32_t key = 0;
     uint32_t modifiers = 0;
     *eaten = MapKey(context, virtual_key, &key, &modifiers) ? TRUE : FALSE;
+    if (!*eaten && translation_picker_ && translation_picker_->active) {
+        // Keys rejected by both the picker and MapKey stay with the host, so dismiss now
+        // (OnKeyDown will not fire when OnTestKeyDown returns *eaten = FALSE).
+        ExitTranslationPicker(false);
+    }
     if (!*eaten && !ascii_mode_) NoteHostKey(context, virtual_key);
     DebugLog("test-key-down", S_OK, virtual_key, *eaten);
     return S_OK;
@@ -1566,6 +1721,21 @@ HRESULT FengYuTextService::OnKeyDown(
         DebugLog("shift-down", S_OK, virtual_key, *eaten);
         return S_OK;
     }
+    if (translation_picker_ && translation_picker_->active &&
+        HandleTranslationPickerKey(context, virtual_key, false)) {
+        *eaten = TRUE;
+        DebugLog("translation-picker-key-eaten", S_OK, virtual_key, TRUE);
+        return S_OK;
+    }
+    if (!ascii_mode_ && translation_settings_.candidate_translation_enabled &&
+        virtual_key == VK_RETURN && KeyStateDown(VK_CONTROL) &&
+        !KeyStateDown(VK_MENU) && !KeyStateDown(VK_SHIFT) &&
+        !KeyStateDown(VK_LWIN) && !KeyStateDown(VK_RWIN) &&
+        TriggerCandidateTranslation(context)) {
+        *eaten = TRUE;
+        DebugLog("translation-triggered", S_OK, virtual_key, TRUE);
+        return S_OK;
+    }
     uint32_t key = 0;
     uint32_t modifiers = 0;
     if (!MapKey(context, virtual_key, &key, &modifiers)) {
@@ -1611,6 +1781,10 @@ bool FengYuTextService::ApplySnapshotToContext(
 }
 
 void FengYuTextService::SelectCandidateFromWindow(size_t index) {
+    if (translation_picker_ && translation_picker_->active) {
+        SelectTranslationItem(index);
+        return;
+    }
     if (client_id_ == TF_CLIENTID_NULL || !thread_manager_) return;
     ITfDocumentMgr *document_manager = nullptr;
     ITfContext *context = nullptr;
@@ -1629,6 +1803,10 @@ void FengYuTextService::SelectCandidateFromWindow(size_t index) {
 }
 
 void FengYuTextService::PageCandidatesFromWindow(int delta) {
+    if (translation_picker_ && translation_picker_->active) {
+        PageTranslationPicker(delta);
+        return;
+    }
     if (client_id_ == TF_CLIENTID_NULL || !thread_manager_) return;
     ITfDocumentMgr *document_manager = nullptr;
     ITfContext *context = nullptr;
@@ -1668,6 +1846,7 @@ HRESULT FengYuTextService::OnKeyUp(
 
 HRESULT FengYuTextService::ToggleInputMode(ITfContext *context) {
     if (client_id_ == TF_CLIENTID_NULL) return E_UNEXPECTED;
+    ExitTranslationPicker(false);
     if (context) {
         const auto session = state_->GetOrCreate(context);
         if (!session) return E_OUTOFMEMORY;
@@ -1770,11 +1949,14 @@ void FengYuTextService::ReloadAllSettings(bool apply_app_mode) {
     light_candidate_theme_ = fengyu::CandidateLightTheme();
     remember_app_mode_ = fengyu::RememberAppMode();
     appearance_ = fengyu::ReadCandidateAppearance();
+    translation_settings_ = fengyu::ReadTranslationSettings();
     state_->EnsureDataDirectoryCurrent();
     ReloadAppRulesIfChanged(apply_app_mode);
 
     state_->SetPreferences(full_width_, punctuation_, traditional_,
-                           auto_pair_punct_);
+                           auto_pair_punct_,
+                           translation_settings_.show_english_gloss,
+                           translation_settings_.show_phonetic);
     state_->SetCandidateTheme(light_candidate_theme_);
     state_->SetCandidateAppearance(appearance_);
     if (language_bar_button_) language_bar_button_->NotifyModeChanged();
@@ -1784,6 +1966,7 @@ void FengYuTextService::ReloadAllSettings(bool apply_app_mode) {
 }
 
 void FengYuTextService::ReloadCustomPhrases() {
+    ExitTranslationPicker(false);
     for (const auto &context : state_->Drain()) {
         QueueEditSession(context, client_id_, L"", L"");
     }
@@ -1817,6 +2000,7 @@ HRESULT FengYuTextService::OnUninitDocumentMgr(ITfDocumentMgr *document_manager)
 
 HRESULT FengYuTextService::OnSetFocus(BOOL foreground) {
     if (!foreground) {
+        ExitTranslationPicker(false);
         had_focus_ = false;
         return S_OK;
     }
@@ -1839,9 +2023,11 @@ HRESULT FengYuTextService::OnSetFocus(BOOL foreground) {
 HRESULT FengYuTextService::OnSetFocus(
     ITfDocumentMgr *focused, ITfDocumentMgr *previous) {
     if (previous && previous != focused) {
+        ExitTranslationPicker(false);
         RemoveDocumentManager(previous);
     }
     if (!focused) {
+        ExitTranslationPicker(false);
         had_focus_ = false;
         return S_OK;
     }
@@ -1883,6 +2069,437 @@ HRESULT FengYuTextService::GetDescription(BSTR *description) {
     return *description ? S_OK : E_OUTOFMEMORY;
 }
 
+void FengYuTextService::CreateTranslationMarshalWindow() {
+    if (translation_marshal_hwnd_) return;
+    HMODULE module = nullptr;
+    GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
+                           GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                       reinterpret_cast<LPCWSTR>(&TranslationMarshalWndProc),
+                       &module);
+    WNDCLASSW wc{};
+    wc.lpfnWndProc = TranslationMarshalWndProc;
+    wc.hInstance = module;
+    wc.lpszClassName = kTranslationMarshalClass;
+    RegisterClassW(&wc);
+    translation_marshal_hwnd_ = CreateWindowExW(
+        0, kTranslationMarshalClass, L"", 0, 0, 0, 0, 0, HWND_MESSAGE,
+        nullptr, module, this);
+}
+
+void FengYuTextService::DestroyTranslationMarshalWindow() {
+    if (translation_marshal_hwnd_) {
+        DestroyWindow(translation_marshal_hwnd_);
+        translation_marshal_hwnd_ = nullptr;
+    }
+}
+
+LRESULT CALLBACK FengYuTextService::TranslationMarshalWndProc(
+    HWND window, UINT message, WPARAM wparam, LPARAM lparam) {
+    auto *service = reinterpret_cast<FengYuTextService *>(
+        GetWindowLongPtrW(window, GWLP_USERDATA));
+    if (message == WM_NCCREATE) {
+        const auto *create = reinterpret_cast<const CREATESTRUCTW *>(lparam);
+        service = static_cast<FengYuTextService *>(create->lpCreateParams);
+        SetWindowLongPtrW(window, GWLP_USERDATA,
+                          reinterpret_cast<LONG_PTR>(service));
+        return TRUE;
+    }
+    if (message == kMsgTranslationResult) {
+        if (service) {
+            service->OnTranslationAsyncResult(lparam);
+        } else {
+            delete reinterpret_cast<AsyncTranslationPayload *>(lparam);
+        }
+        return 0;
+    }
+    if (message == WM_NCDESTROY) {
+        SetWindowLongPtrW(window, GWLP_USERDATA, 0);
+        return 0;
+    }
+    return DefWindowProcW(window, message, wparam, lparam);
+}
+
+void FengYuTextService::RenderTranslationPicker(
+    const std::shared_ptr<FengYuContextSession> &session) {
+    if (!translation_picker_ || !translation_picker_->active || !session ||
+        !session->candidate_window) {
+        return;
+    }
+    POINT point = session->last_candidate_point;
+    UINT dpi = session->last_candidate_dpi ? session->last_candidate_dpi : 96;
+    HWND owner = session->last_candidate_owner;
+    if (!owner || !IsWindow(owner)) {
+        owner = GetFocus();
+        if (!owner) owner = GetForegroundWindow();
+    }
+    if (!session->has_candidate_anchor) {
+        if (!GetCaretPos(&point) || !owner || !ClientToScreen(owner, &point)) {
+            GetCursorPos(&point);
+        } else {
+            point.y += 20;
+        }
+    }
+    if (!session->candidate_window->Create(GetModuleHandleW(nullptr), owner)) {
+        return;
+    }
+    const size_t total = translation_picker_->items.size();
+    const size_t page_count =
+        total == 0 ? 1
+                   : (total + kTranslationPageSize - 1) / kTranslationPageSize;
+    if (translation_picker_->page >= page_count) {
+        translation_picker_->page = page_count - 1;
+    }
+    const size_t start = translation_picker_->page * kTranslationPageSize;
+    const size_t end = (std::min)(total, start + kTranslationPageSize);
+    std::vector<CandidateWindowItem> visible;
+    for (size_t i = start; i < end; ++i) {
+        visible.push_back(translation_picker_->items[i]);
+    }
+    const size_t highlighted =
+        visible.empty()
+            ? 0
+            : (std::min)(translation_picker_->highlighted, visible.size() - 1);
+    translation_picker_->highlighted = highlighted;
+    session->candidate_window->ShowAt(point, dpi, visible, highlighted,
+                                      translation_picker_->page, page_count);
+}
+
+void FengYuTextService::ExitTranslationPicker(bool restore_candidates) {
+    if (!translation_picker_) return;
+    ITfContext *context = translation_picker_->context;
+    const bool was_active = translation_picker_->active;
+    translation_picker_->active = false;
+    translation_picker_->loading = false;
+    translation_picker_->selectable_items = false;
+    ++translation_picker_->request_id;
+    translation_picker_->context = nullptr;
+    translation_picker_->source_utf8.clear();
+    translation_picker_->items.clear();
+    translation_picker_->highlighted = 0;
+    translation_picker_->page = 0;
+    if (!was_active) return;
+
+    if (restore_candidates && context) {
+        if (const auto session = state_->Find(context)) {
+            if (ApplySnapshotToContext(context, session)) {
+                return;
+            }
+        }
+    }
+    state_->HideCandidateWindow();
+}
+
+void FengYuTextService::SelectTranslationItem(size_t visible_index) {
+    if (!translation_picker_ || !translation_picker_->active) return;
+    if (!translation_picker_->selectable_items) {
+        ExitTranslationPicker(true);
+        return;
+    }
+    const size_t abs_index =
+        translation_picker_->page * kTranslationPageSize + visible_index;
+    if (abs_index >= translation_picker_->items.size()) return;
+
+    const std::wstring commit_text = translation_picker_->items[abs_index].text;
+    ITfContext *context = translation_picker_->context;
+    ExitTranslationPicker(false);
+
+    if (!context) return;
+    if (const auto session = state_->Find(context)) {
+        fy_session_reset(session->session);
+        QueueEditSession(session, client_id_, L"", commit_text, 0);
+    }
+}
+
+void FengYuTextService::PageTranslationPicker(int delta) {
+    if (!translation_picker_ || !translation_picker_->active ||
+        !translation_picker_->selectable_items ||
+        translation_picker_->items.empty()) {
+        return;
+    }
+    const size_t page_count =
+        (translation_picker_->items.size() + kTranslationPageSize - 1) /
+        kTranslationPageSize;
+    if (page_count <= 1) return;
+    if (delta < 0 && translation_picker_->page > 0) {
+        --translation_picker_->page;
+    } else if (delta > 0 && translation_picker_->page + 1 < page_count) {
+        ++translation_picker_->page;
+    } else {
+        return;
+    }
+    translation_picker_->highlighted = 0;
+    RenderTranslationPicker(state_->Find(translation_picker_->context));
+}
+
+bool FengYuTextService::HandleTranslationPickerKey(
+    ITfContext *context, WPARAM virtual_key, bool is_test_only) {
+    if (!translation_picker_ || !translation_picker_->active) return false;
+    const bool control = KeyStateDown(VK_CONTROL);
+    const bool alt = KeyStateDown(VK_MENU);
+    const bool win = KeyStateDown(VK_LWIN) || KeyStateDown(VK_RWIN);
+
+    if (virtual_key == VK_RETURN && control && !alt && !win) {
+        if (!is_test_only) ExitTranslationPicker(true);
+        return true;
+    }
+    if (!control && !alt && !win && virtual_key >= '1' && virtual_key <= '9') {
+        if (!is_test_only) {
+            SelectTranslationItem(static_cast<size_t>(virtual_key - '1'));
+        }
+        return true;
+    }
+    if (!control && !alt && !win &&
+        (virtual_key == VK_SPACE || virtual_key == VK_RETURN)) {
+        if (!is_test_only) {
+            SelectTranslationItem(translation_picker_->highlighted);
+        }
+        return true;
+    }
+    if (virtual_key == VK_ESCAPE || virtual_key == VK_BACK) {
+        if (!is_test_only) ExitTranslationPicker(true);
+        return true;
+    }
+    if (virtual_key == VK_UP || virtual_key == VK_LEFT) {
+        if (!is_test_only) {
+            if (translation_picker_->highlighted > 0) {
+                --translation_picker_->highlighted;
+                RenderTranslationPicker(state_->Find(context));
+            } else if (translation_picker_->page > 0) {
+                --translation_picker_->page;
+                translation_picker_->highlighted = kTranslationPageSize - 1;
+                RenderTranslationPicker(state_->Find(context));
+            }
+        }
+        return true;
+    }
+    if (virtual_key == VK_DOWN || virtual_key == VK_RIGHT) {
+        if (!is_test_only) {
+            const size_t start = translation_picker_->page * kTranslationPageSize;
+            const size_t remaining =
+                translation_picker_->items.size() > start
+                    ? (std::min)(kTranslationPageSize,
+                                 translation_picker_->items.size() - start)
+                    : 0;
+            if (translation_picker_->highlighted + 1 < remaining) {
+                ++translation_picker_->highlighted;
+                RenderTranslationPicker(state_->Find(context));
+            } else if (start + kTranslationPageSize <
+                       translation_picker_->items.size()) {
+                ++translation_picker_->page;
+                translation_picker_->highlighted = 0;
+                RenderTranslationPicker(state_->Find(context));
+            }
+        }
+        return true;
+    }
+    if (virtual_key == VK_OEM_MINUS || virtual_key == VK_PRIOR) {
+        if (!is_test_only) PageTranslationPicker(-1);
+        return true;
+    }
+    if (virtual_key == VK_OEM_PLUS || virtual_key == VK_NEXT ||
+        virtual_key == VK_TAB) {
+        if (!is_test_only) PageTranslationPicker(1);
+        return true;
+    }
+
+    if (!is_test_only) {
+        ExitTranslationPicker(false);
+    }
+    return false;
+}
+
+struct OnlineTranslationThreadParams {
+    fengyu::TranslationSettings settings;
+    std::string api_key;
+    std::string source_utf8;
+    uint64_t request_id = 0;
+    HWND marshal_hwnd = nullptr;
+};
+
+static DWORD WINAPI RunOnlineTranslationThread(LPVOID raw_param) {
+    HMODULE module = nullptr;
+    GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS,
+                       reinterpret_cast<LPCWSTR>(&RunOnlineTranslationThread),
+                       &module);
+    {
+        std::unique_ptr<OnlineTranslationThreadParams> params(
+            static_cast<OnlineTranslationThreadParams *>(raw_param));
+        if (params) {
+            fengyu::OnlineTranslationResult result =
+                fengyu::TranslateOnlineSync(params->settings, params->api_key,
+                                            params->source_utf8);
+            auto *payload = new AsyncTranslationPayload{params->request_id,
+                                                        std::move(result)};
+            if (!params->marshal_hwnd || !IsWindow(params->marshal_hwnd) ||
+                !PostMessageW(params->marshal_hwnd, kMsgTranslationResult, 0,
+                              reinterpret_cast<LPARAM>(payload))) {
+                delete payload;
+            }
+        }
+    }
+    InterlockedDecrement(&g_object_count);
+    if (module) {
+        FreeLibraryAndExitThread(module, 0);
+    }
+    return 0;
+}
+
+bool FengYuTextService::TriggerCandidateTranslation(ITfContext *context) {
+    if (!translation_picker_ || !context) return false;
+    const auto session = state_->Find(context);
+    if (!session || !session->session) return false;
+
+    fy_snapshot snapshot{};
+    if (!fy_session_snapshot(session->session, &snapshot) ||
+        !snapshot.is_composing || snapshot.candidate_count == 0 ||
+        snapshot.composition_len == 0 || snapshot.composition[0] == '=' ||
+        snapshot.composition[0] == ';') {
+        return false;
+    }
+    const size_t index = snapshot.highlighted < snapshot.candidate_count
+                             ? snapshot.highlighted
+                             : 0;
+    const fy_candidate &candidate = snapshot.candidates[index];
+    if (!candidate.text || candidate.text_len == 0) return false;
+
+    std::string source_utf8(candidate.text, candidate.text_len);
+    const std::wstring source_wide = Utf8ToWide(candidate.text, candidate.text_len);
+
+    translation_picker_->active = true;
+    translation_picker_->loading = false;
+    translation_picker_->selectable_items = false;
+    ++translation_picker_->request_id;
+    translation_picker_->context = context;
+    translation_picker_->source_utf8 = source_utf8;
+    translation_picker_->items.clear();
+    translation_picker_->highlighted = 0;
+    translation_picker_->page = 0;
+
+    // Layer 1: Local offline ECDICT glossary (English target).
+    if (translation_settings_.target_language ==
+        fengyu::TranslationTargetLanguage::English) {
+        const auto offline_items = state_->LookupTranslations(source_utf8, 9);
+        if (!offline_items.empty()) {
+            for (const auto &entry : offline_items) {
+                std::wstring text =
+                    Utf8ToWide(entry.first.data(), entry.first.size());
+                if (text.empty()) continue;
+                std::wstring comment;
+                if (translation_settings_.show_phonetic &&
+                    !entry.second.empty()) {
+                    comment = L"/" +
+                              Utf8ToWide(entry.second.data(),
+                                         entry.second.size()) +
+                              L"/ ";
+                }
+                comment += L"[词典]";
+                translation_picker_->items.push_back(
+                    {std::move(text), std::move(comment)});
+            }
+            if (translation_picker_->items.size() == 1) {
+                translation_picker_->selectable_items = true;
+                SelectTranslationItem(0);
+                return true;
+            }
+            if (!translation_picker_->items.empty()) {
+                translation_picker_->selectable_items = true;
+                RenderTranslationPicker(session);
+                return true;
+            }
+        }
+    }
+
+    // Layer 3: User-configured online translation (no Layer 2 on Windows).
+    if (translation_settings_.online_provider ==
+        fengyu::OnlineTranslationProvider::None) {
+        translation_picker_->items.push_back(
+            {L"未找到离线词条：" + source_wide,
+             L"请在“设置→翻译”启用在线翻译 (Esc 返回)"});
+        RenderTranslationPicker(session);
+        return true;
+    }
+
+    if (fengyu::IsRestrictedTranslationHostProcess(current_process_)) {
+        translation_picker_->items.push_back(
+            {L"当前终端或密码管理器已禁用在线翻译",
+             fengyu::Utf8ToWideString(current_process_) + L" (Esc 返回)"});
+        RenderTranslationPicker(session);
+        return true;
+    }
+
+    const std::string api_key = fengyu::ReadTranslationApiKey();
+    const uint64_t request_id = translation_picker_->request_id;
+    HWND marshal_hwnd = translation_marshal_hwnd_;
+
+    translation_picker_->loading = true;
+    translation_picker_->items.push_back(
+        {L"正在翻译“" + source_wide + L"”…", L"Esc 取消"});
+    RenderTranslationPicker(session);
+
+    auto *params = new OnlineTranslationThreadParams{
+        translation_settings_, api_key, source_utf8, request_id, marshal_hwnd};
+    InterlockedIncrement(&g_object_count);
+    HANDLE worker = CreateThread(nullptr, 0, RunOnlineTranslationThread, params,
+                                 0, nullptr);
+    if (worker) {
+        CloseHandle(worker);
+    } else {
+        InterlockedDecrement(&g_object_count);
+        delete params;
+        translation_picker_->loading = false;
+        translation_picker_->items.clear();
+        translation_picker_->items.push_back(
+            {L"在线翻译失败", L"无法启动请求线程 (Esc 返回)"});
+        RenderTranslationPicker(session);
+    }
+    return true;
+}
+
+void FengYuTextService::OnTranslationAsyncResult(LPARAM lparam) {
+    std::unique_ptr<AsyncTranslationPayload> payload(
+        reinterpret_cast<AsyncTranslationPayload *>(lparam));
+    if (!payload || !translation_picker_ || !translation_picker_->active ||
+        payload->request_id != translation_picker_->request_id) {
+        return;
+    }
+    translation_picker_->loading = false;
+    translation_picker_->items.clear();
+    translation_picker_->highlighted = 0;
+    translation_picker_->page = 0;
+
+    const auto session = state_->Find(translation_picker_->context);
+    if (!session) {
+        ExitTranslationPicker(false);
+        return;
+    }
+
+    if (payload->result.success) {
+        for (const auto &utf8 : payload->result.candidates) {
+            std::wstring text = fengyu::Utf8ToWideString(utf8);
+            if (!text.empty()) {
+                translation_picker_->items.push_back(
+                    {std::move(text), L"[在线翻译]"});
+            }
+        }
+    }
+    if (translation_picker_->items.size() == 1) {
+        translation_picker_->selectable_items = true;
+        SelectTranslationItem(0);
+        return;
+    }
+    if (!translation_picker_->items.empty()) {
+        translation_picker_->selectable_items = true;
+    } else {
+        translation_picker_->selectable_items = false;
+        const std::wstring err = payload->result.error_message.empty()
+                                     ? L"未获取到翻译结果"
+                                     : payload->result.error_message;
+        translation_picker_->items.push_back(
+            {L"在线翻译失败", err + L" (Esc 返回)"});
+    }
+    RenderTranslationPicker(session);
+}
+
 HRESULT FengYuTextService::GetFunction(
     REFGUID, REFIID riid, IUnknown **function) {
     if (!function) return E_POINTER;
@@ -1898,6 +2515,10 @@ HRESULT FengYuTextService::GetFunction(
 }
 
 void FengYuTextService::RemoveContext(ITfContext *context) {
+    if (translation_picker_ && translation_picker_->active &&
+        translation_picker_->context == context) {
+        ExitTranslationPicker(false);
+    }
     if (const auto removed = state_->Remove(context)) {
         QueueEditSession(removed, client_id_, L"", L"");
     }

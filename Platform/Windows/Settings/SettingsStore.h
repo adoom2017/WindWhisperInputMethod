@@ -93,5 +93,46 @@ bool SetCandidatePanelPadding(int padding);
 CandidateAppearance ReadCandidateAppearance();
 bool WriteCandidateAppearance(const CandidateAppearance &appearance);
 
+enum class TranslationTargetLanguage {
+    English = 0,
+    Japanese = 1,
+    Korean = 2,
+    French = 3,
+    German = 4,
+    Spanish = 5,
+    Russian = 6,
+};
+
+enum class OnlineTranslationProvider {
+    None = 0,
+    OpenAI = 1,
+    DeepL = 2,
+};
+
+struct TranslationSettings {
+    bool show_english_gloss = false;
+    bool show_phonetic = false;
+    bool candidate_translation_enabled = false;
+    TranslationTargetLanguage target_language =
+        TranslationTargetLanguage::English;
+    OnlineTranslationProvider online_provider =
+        OnlineTranslationProvider::None;
+    std::wstring open_ai_endpoint = L"https://api.openai.com/v1";
+    std::wstring open_ai_model = L"gpt-4o-mini";
+    std::wstring deep_l_endpoint = L"https://api-free.deepl.com/v2/translate";
+};
+
+std::string TranslationTargetLanguageCode(TranslationTargetLanguage language);
+TranslationTargetLanguage TranslationTargetLanguageFromCode(std::string_view code);
+std::string OnlineTranslationProviderCode(OnlineTranslationProvider provider);
+OnlineTranslationProvider OnlineTranslationProviderFromCode(std::string_view code);
+
+TranslationSettings ReadTranslationSettings();
+bool WriteTranslationSettings(const TranslationSettings &settings);
+
+std::filesystem::path TranslationSecretFilePath();
+std::string ReadTranslationApiKey();
+bool WriteTranslationApiKey(const std::string &api_key);
+
 }  // namespace fengyu
 #endif

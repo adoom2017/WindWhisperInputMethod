@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cctype>
 #include <cmath>
 #include <cstdint>
@@ -32,7 +33,7 @@ constexpr int64_t kMaskId = 4;
 constexpr size_t kVocabSize = 32000;
 constexpr int kContextTokens = 32;
 constexpr int kComposeContextTokens = 39;
-constexpr int kComposeMaxPositions = 21;
+constexpr int kComposeMaxPositions = 25;
 constexpr int kNumDecoderLayers = 2;
 constexpr int kNumEncCacheLayers = 8;
 constexpr int kNumHeads = 4;
@@ -461,7 +462,11 @@ public:
 
         for (size_t id = 0; id < vocab->arr_val.size(); ++id) {
             const auto &entry = vocab->arr_val[id].arr_val;
-            if (entry.size() < 2) continue;
+            if (entry.size() < 2) {
+                vocab_pieces_.emplace_back();
+                vocab_scores_.push_back(-1e9);
+                continue;
+            }
             const std::string &piece = entry[0].AsString();
             const double score = entry[1].AsDouble(0.0);
             vocab_pieces_.push_back(piece);
@@ -841,6 +846,7 @@ struct fy_context_model {
         }
     };
 
+    std::atomic<uint64_t> cancel_epoch{0};
     std::mutex mu;
     void *ort_handle = nullptr;
     const OrtApi *api = nullptr;
@@ -1160,6 +1166,10 @@ struct fy_context_model {
                                 cached.cross_len, false, {}, logits, next_k, next_v, err)) {
                 return false;
             }
+            if (logits.size() < static_cast<size_t>(N) * kVocabSize) {
+                err = "Unexpected logits shape in LmScore";
+                return false;
+            }
             // Undo graph's -1e4 suppression on non-next-word rows so LM scores all tokens.
             for (int64_t b = 0; b < N; ++b) {
                 if (step >= seqs[static_cast<size_t>(b)].size()) {
@@ -1443,6 +1453,12 @@ void fy_context_model_destroy(fy_context_model *model) {
     delete model;
 }
 
+void fy_context_model_cancel(fy_context_model *model) {
+    if (model) {
+        model->cancel_epoch.fetch_add(1, std::memory_order_release);
+    }
+}
+
 int fy_context_model_choose(fy_context_model *model,
                             const char *context_utf8,
                             const char *const *syllables,
@@ -1543,8 +1559,19 @@ int fy_context_model_choose(fy_context_model *model,
     if (!CheckOrtStatus(model->api, st, err)) return -4;
     UniqueOrtValue logits_val(raw_logits, OrtValueDeleter{model->api});
 
+    OrtTensorTypeAndShapeInfo *out_info = nullptr;
+    if (!CheckOrtStatus(model->api, model->api->GetTensorTypeAndShape(logits_val.get(), &out_info), err)) {
+        return -5;
+    }
+    size_t out_elem_count = 0;
+    OrtStatus *cnt_st = model->api->GetTensorShapeElementCount(out_info, &out_elem_count);
+    model->api->ReleaseTensorTypeAndShapeInfo(out_info);
+    if (!CheckOrtStatus(model->api, cnt_st, err) || out_elem_count < candidate_count) {
+        return -5;
+    }
     float *ptr = nullptr;
-    if (!CheckOrtStatus(model->api, model->api->GetTensorMutableData(logits_val.get(), reinterpret_cast<void **>(&ptr)), err)) {
+    if (!CheckOrtStatus(model->api, model->api->GetTensorMutableData(logits_val.get(), reinterpret_cast<void **>(&ptr)), err) ||
+        !ptr) {
         return -5;
     }
     std::memcpy(out_scores, ptr, candidate_count * sizeof(float));
@@ -1563,7 +1590,9 @@ int fy_context_model_next_words(fy_context_model *model,
                                 size_t *out_count) {
     if (!model || !out_words || !out_log_probs || !out_count || max_results <= 0) return -1;
     *out_count = 0;
+    const uint64_t entry_epoch = model->cancel_epoch.load(std::memory_order_acquire);
     std::lock_guard<std::mutex> lock(model->mu);
+    if (model->cancel_epoch.load(std::memory_order_acquire) != entry_epoch) return -10;
 
     const std::string left = left_utf8 ? left_utf8 : "";
     const std::string right = right_utf8 ? right_utf8 : "";
@@ -1608,6 +1637,7 @@ int fy_context_model_next_words(fy_context_model *model,
     std::vector<uint8_t> cache_mask;
 
     for (int step = 0; step <= nt.max_word_tokens; ++step) {
+        if (model->cancel_epoch.load(std::memory_order_acquire) != entry_epoch) return -10;
         if (beams.empty()) break;
         const int64_t N = static_cast<int64_t>(beams.size());
         std::vector<float> past_k, past_v;
@@ -1635,7 +1665,8 @@ int fy_context_model_next_words(fy_context_model *model,
         std::vector<float> logits, next_k, next_v;
         if (!model->RunDecoderStep(prev, step, past_len, past_k, past_v, past_mask,
                                    cached.cross_k_out, cached.cross_v_out, cached.cross_mask_out,
-                                   cached.cross_len, false, {}, logits, next_k, next_v, err)) {
+                                   cached.cross_len, false, {}, logits, next_k, next_v, err) ||
+            logits.size() < beams.size() * ntok) {
             return -3;
         }
         cache_k.swap(next_k);
@@ -1643,7 +1674,6 @@ int fy_context_model_next_words(fy_context_model *model,
         cache_mask.swap(past_mask);
 
         std::vector<Beam> nxt;
-        std::vector<size_t> top_idx(static_cast<size_t>(beam));
         for (size_t j = 0; j < beams.size(); ++j) {
             float *row = logits.data() + j * ntok;
             const bool is_mark_beam = (include_marks && !beams[j].seq.empty() &&
@@ -1766,7 +1796,9 @@ int fy_context_model_compose(fy_context_model *model,
         return -1;
     }
     *out_count = 0;
+    const uint64_t entry_epoch = model->cancel_epoch.load(std::memory_order_acquire);
     std::lock_guard<std::mutex> lock(model->mu);
+    if (model->cancel_epoch.load(std::memory_order_acquire) != entry_epoch) return -10;
 
     const std::string context = context_utf8 ? context_utf8 : "";
     auto &ct = model->comp_table;
@@ -1843,7 +1875,8 @@ int fy_context_model_compose(fy_context_model *model,
     std::vector<float> ck, cv, slot_states;
     if (!ReadFloatVec(enc_outs[0].get(), ck) ||
         !ReadFloatVec(enc_outs[1].get(), cv) ||
-        !ReadFloatVec(enc_outs[3].get(), slot_states)) {
+        !ReadFloatVec(enc_outs[3].get(), slot_states) ||
+        slot_states.size() < static_cast<size_t>(L) * kHiddenDim) {
         return -5;
     }
 
@@ -1883,6 +1916,7 @@ int fy_context_model_compose(fy_context_model *model,
     const int max_chars = ct.max_tok_chars;
 
     for (int step = 0; step < kComposeMaxPositions; ++step) {
+        if (model->cancel_epoch.load(std::memory_order_acquire) != entry_epoch) return -10;
         if (beams.empty()) break;
         const int64_t N = static_cast<int64_t>(beams.size());
         std::vector<float> past_k, past_v;
@@ -1913,7 +1947,8 @@ int fy_context_model_compose(fy_context_model *model,
 
         std::vector<float> logits, next_k, next_v;
         if (!model->RunDecoderStep(prev, step, past_len, past_k, past_v, past_mask,
-                                   ck, cv, cm, cross_len, true, slot_x, logits, next_k, next_v, err)) {
+                                   ck, cv, cm, cross_len, true, slot_x, logits, next_k, next_v, err) ||
+            logits.size() < beams.size() * ntok) {
             return -6;
         }
         cache_k.swap(next_k);

@@ -41,6 +41,20 @@ constexpr wchar_t kCandidateLayoutValue[] = L"CandidateLayout";
 constexpr wchar_t kCandidateDensityValue[] = L"CandidateDensity";
 constexpr wchar_t kCandidateCornerRadiusValue[] = L"CandidateCornerRadius";
 constexpr wchar_t kCandidatePanelPaddingValue[] = L"CandidatePanelPadding";
+constexpr wchar_t kTranslationShowEnglishGlossValue[] =
+    L"TranslationShowEnglishGloss";
+constexpr wchar_t kTranslationShowPhoneticValue[] = L"TranslationShowPhonetic";
+constexpr wchar_t kTranslationCandidateEnabledValue[] =
+    L"TranslationCandidateEnabled";
+constexpr wchar_t kTranslationTargetLanguageValue[] =
+    L"TranslationTargetLanguage";
+constexpr wchar_t kTranslationOnlineProviderValue[] =
+    L"TranslationOnlineProvider";
+constexpr wchar_t kTranslationOpenAIEndpointValue[] =
+    L"TranslationOpenAIEndpoint";
+constexpr wchar_t kTranslationOpenAIModelValue[] = L"TranslationOpenAIModel";
+constexpr wchar_t kTranslationDeepLEndpointValue[] =
+    L"TranslationDeepLEndpoint";
 
 bool ReadDword(const wchar_t *subkey, const wchar_t *name, DWORD *out) {
     if (!out) return false;
@@ -588,6 +602,150 @@ bool WriteCandidateAppearance(const CandidateAppearance &raw) {
     ok = SetCandidateCornerRadius(appearance.corner_radius) && ok;
     ok = SetCandidatePanelPadding(appearance.panel_padding) && ok;
     return ok;
+}
+
+std::string TranslationTargetLanguageCode(TranslationTargetLanguage language) {
+    switch (language) {
+    case TranslationTargetLanguage::Japanese:
+        return "ja";
+    case TranslationTargetLanguage::Korean:
+        return "ko";
+    case TranslationTargetLanguage::French:
+        return "fr";
+    case TranslationTargetLanguage::German:
+        return "de";
+    case TranslationTargetLanguage::Spanish:
+        return "es";
+    case TranslationTargetLanguage::Russian:
+        return "ru";
+    case TranslationTargetLanguage::English:
+    default:
+        return "en";
+    }
+}
+
+TranslationTargetLanguage TranslationTargetLanguageFromCode(
+    std::string_view code) {
+    if (code == "ja") return TranslationTargetLanguage::Japanese;
+    if (code == "ko") return TranslationTargetLanguage::Korean;
+    if (code == "fr") return TranslationTargetLanguage::French;
+    if (code == "de") return TranslationTargetLanguage::German;
+    if (code == "es") return TranslationTargetLanguage::Spanish;
+    if (code == "ru") return TranslationTargetLanguage::Russian;
+    return TranslationTargetLanguage::English;
+}
+
+std::string OnlineTranslationProviderCode(OnlineTranslationProvider provider) {
+    switch (provider) {
+    case OnlineTranslationProvider::OpenAI:
+        return "openai";
+    case OnlineTranslationProvider::DeepL:
+        return "deepl";
+    case OnlineTranslationProvider::None:
+    default:
+        return "none";
+    }
+}
+
+OnlineTranslationProvider OnlineTranslationProviderFromCode(
+    std::string_view code) {
+    if (code == "openai" || code == "openAI") {
+        return OnlineTranslationProvider::OpenAI;
+    }
+    if (code == "deepl" || code == "deepL") {
+        return OnlineTranslationProvider::DeepL;
+    }
+    return OnlineTranslationProvider::None;
+}
+
+TranslationSettings ReadTranslationSettings() {
+    TranslationSettings settings;
+    DWORD dword_value = 0;
+    if (ReadDword(kSettingsKeyPath, kTranslationShowEnglishGlossValue,
+                  &dword_value)) {
+        settings.show_english_gloss = dword_value != 0;
+    }
+    if (ReadDword(kSettingsKeyPath, kTranslationShowPhoneticValue,
+                  &dword_value)) {
+        settings.show_phonetic = dword_value != 0;
+    }
+    if (ReadDword(kSettingsKeyPath, kTranslationCandidateEnabledValue,
+                  &dword_value)) {
+        settings.candidate_translation_enabled = dword_value != 0;
+    }
+    if (const auto raw =
+            ReadString(kSettingsKeyPath, kTranslationTargetLanguageValue)) {
+        settings.target_language = TranslationTargetLanguageFromCode(
+            WideToUtf8String(TrimWide(*raw)));
+    }
+    if (const auto raw =
+            ReadString(kSettingsKeyPath, kTranslationOnlineProviderValue)) {
+        settings.online_provider = OnlineTranslationProviderFromCode(
+            WideToUtf8String(TrimWide(*raw)));
+    }
+    if (const auto raw =
+            ReadString(kSettingsKeyPath, kTranslationOpenAIEndpointValue)) {
+        const std::wstring trimmed = TrimWide(*raw);
+        if (!trimmed.empty()) settings.open_ai_endpoint = trimmed;
+    }
+    if (const auto raw =
+            ReadString(kSettingsKeyPath, kTranslationOpenAIModelValue)) {
+        const std::wstring trimmed = TrimWide(*raw);
+        if (!trimmed.empty()) settings.open_ai_model = trimmed;
+    }
+    if (const auto raw =
+            ReadString(kSettingsKeyPath, kTranslationDeepLEndpointValue)) {
+        const std::wstring trimmed = TrimWide(*raw);
+        if (!trimmed.empty()) settings.deep_l_endpoint = trimmed;
+    }
+    return settings;
+}
+
+bool WriteTranslationSettings(const TranslationSettings &settings) {
+    const TranslationSettings defaults;
+    std::wstring open_ai_endpoint = TrimWide(settings.open_ai_endpoint);
+    if (open_ai_endpoint.empty()) open_ai_endpoint = defaults.open_ai_endpoint;
+    std::wstring open_ai_model = TrimWide(settings.open_ai_model);
+    if (open_ai_model.empty()) open_ai_model = defaults.open_ai_model;
+    std::wstring deep_l_endpoint = TrimWide(settings.deep_l_endpoint);
+    if (deep_l_endpoint.empty()) deep_l_endpoint = defaults.deep_l_endpoint;
+
+    bool ok = true;
+    ok = WriteDword(kSettingsKeyPath, kTranslationShowEnglishGlossValue,
+                    settings.show_english_gloss ? 1u : 0u) &&
+         ok;
+    ok = WriteDword(kSettingsKeyPath, kTranslationShowPhoneticValue,
+                    settings.show_phonetic ? 1u : 0u) &&
+         ok;
+    ok = WriteDword(kSettingsKeyPath, kTranslationCandidateEnabledValue,
+                    settings.candidate_translation_enabled ? 1u : 0u) &&
+         ok;
+    ok = WriteString(kSettingsKeyPath, kTranslationTargetLanguageValue,
+                     Utf8ToWideString(
+                         TranslationTargetLanguageCode(settings.target_language))) &&
+         ok;
+    ok = WriteString(kSettingsKeyPath, kTranslationOnlineProviderValue,
+                     Utf8ToWideString(
+                         OnlineTranslationProviderCode(settings.online_provider))) &&
+         ok;
+    ok = WriteString(kSettingsKeyPath, kTranslationOpenAIEndpointValue,
+                     open_ai_endpoint) &&
+         ok;
+    ok = WriteString(kSettingsKeyPath, kTranslationOpenAIModelValue,
+                     open_ai_model) &&
+         ok;
+    ok = WriteString(kSettingsKeyPath, kTranslationDeepLEndpointValue,
+                     deep_l_endpoint) &&
+         ok;
+    return ok;
+}
+
+std::filesystem::path TranslationSecretFilePath() {
+    // Always keep API secrets in local AppData rather than DataDirectory(),
+    // which may point at a cloud-synced or shared directory.
+    const std::wstring dir = DefaultDataDirectory();
+    if (dir.empty()) return {};
+    return std::filesystem::path(dir) / L"translation_secret.bin";
 }
 
 }  // namespace fengyu

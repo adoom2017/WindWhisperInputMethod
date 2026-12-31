@@ -8,12 +8,14 @@
 
 #include <algorithm>
 #include <charconv>
+#include <cstdint>
 #include <cwchar>
 #include <iterator>
 #include <string>
 #include <vector>
 
 #include "../CandidateWindow/CandidateLayout.h"
+#include "../TSF/WindowsTranslationClient.h"
 #include "AppModeRules.h"
 #include "SettingsStore.h"
 
@@ -74,6 +76,18 @@ constexpr int kSyncDirEdit = 2026;
 constexpr int kSyncDirPickBtn = 2027;
 constexpr int kSyncDirResetBtn = 2028;
 
+// Tab 4: Translation
+constexpr int kTransShowGlossCheck = 2040;
+constexpr int kTransShowPhoneticCheck = 2041;
+constexpr int kTransCtrlEnterCheck = 2042;
+constexpr int kTransTargetLangCombo = 2043;
+constexpr int kTransProviderCombo = 2044;
+constexpr int kTransEndpointEdit = 2045;
+constexpr int kTransModelEdit = 2046;
+constexpr int kTransApiKeyEdit = 2047;
+constexpr int kTransTestBtn = 2048;
+constexpr UINT kMsgTransTestResult = WM_APP + 102;
+
 // Shared footer controls
 constexpr int kResetDefaultsBtn = 2030;
 constexpr int kSaveBtn = 2031;
@@ -105,9 +119,13 @@ struct DialogState {
     std::wstring initial_sync_dir;
     std::wstring sync_dir;
 
+    TranslationSettings translation;
+    std::string translation_api_key;
+    uint64_t translation_test_seq = 0;
+
     HWND window = nullptr;
     HWND tab = nullptr;
-    std::vector<HWND> tab_controls[4];
+    std::vector<HWND> tab_controls[5];
     int active_tab = 0;
 
     // Tab 0
@@ -142,6 +160,18 @@ struct DialogState {
     // Tab 3
     HWND sync_dir_edit = nullptr;
 
+    // Tab 4
+    HWND trans_show_gloss = nullptr;
+    HWND trans_show_phonetic = nullptr;
+    HWND trans_ctrl_enter = nullptr;
+    HWND trans_target_lang = nullptr;
+    HWND trans_provider = nullptr;
+    HWND trans_endpoint = nullptr;
+    HWND trans_model = nullptr;
+    HWND trans_api_key = nullptr;
+    HWND trans_test_btn = nullptr;
+    bool updating_translation_ui = false;
+
     // Footer
     HWND status = nullptr;
 
@@ -162,16 +192,16 @@ int Scale(UINT dpi, int px) {
 }
 
 HWND AddTabControl(DialogState *state, int tab_index, HWND control) {
-    if (state && tab_index >= 0 && tab_index < 4 && control) {
+    if (state && tab_index >= 0 && tab_index < 5 && control) {
         state->tab_controls[tab_index].push_back(control);
     }
     return control;
 }
 
 void ShowTab(DialogState *state, int tab_index) {
-    if (!state || tab_index < 0 || tab_index >= 4) return;
+    if (!state || tab_index < 0 || tab_index >= 5) return;
     state->active_tab = tab_index;
-    for (int i = 0; i < 4; ++i) {
+    for (int i = 0; i < 5; ++i) {
         const int cmd = (i == tab_index) ? SW_SHOW : SW_HIDE;
         for (HWND ctrl : state->tab_controls[i]) {
             ShowWindow(ctrl, cmd);
@@ -186,6 +216,121 @@ std::wstring ControlText(HWND control) {
     if (length > 0) GetWindowTextW(control, value.data(), length + 1);
     value.resize(static_cast<size_t>(length));
     return value;
+}
+
+struct TransTestResultPayload {
+    uint64_t seq = 0;
+    OnlineTranslationResult result;
+};
+
+struct TransTestThreadParams {
+    HWND window = nullptr;
+    TranslationSettings settings;
+    std::string api_key;
+    uint64_t seq = 0;
+};
+
+DWORD WINAPI RunTransTestThread(LPVOID raw_param) {
+    HMODULE module = nullptr;
+    GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS,
+                       reinterpret_cast<LPCWSTR>(&RunTransTestThread),
+                       &module);
+    {
+        std::unique_ptr<TransTestThreadParams> params(
+            static_cast<TransTestThreadParams *>(raw_param));
+        if (params) {
+            OnlineTranslationResult res = TestOnlineTranslationConnection(
+                params->settings, params->api_key);
+            auto *payload =
+                new TransTestResultPayload{params->seq, std::move(res)};
+            if (!IsWindow(params->window) ||
+                !PostMessageW(params->window, kMsgTransTestResult, 0,
+                              reinterpret_cast<LPARAM>(payload))) {
+                delete payload;
+            }
+        }
+    }
+    if (module) {
+        FreeLibraryAndExitThread(module, 0);
+    }
+    return 0;
+}
+
+void UpdateTranslationProviderUi(DialogState *state) {
+    if (!state || !state->trans_provider) return;
+    state->updating_translation_ui = true;
+    const auto provider = state->translation.online_provider;
+    const BOOL online_enabled =
+        provider != OnlineTranslationProvider::None ? TRUE : FALSE;
+    const BOOL is_openai =
+        provider == OnlineTranslationProvider::OpenAI ? TRUE : FALSE;
+
+    if (state->trans_endpoint) {
+        const std::wstring endpoint =
+            provider == OnlineTranslationProvider::DeepL
+                ? state->translation.deep_l_endpoint
+                : state->translation.open_ai_endpoint;
+        SetWindowTextW(state->trans_endpoint, endpoint.c_str());
+        EnableWindow(state->trans_endpoint, online_enabled);
+    }
+    if (state->trans_model) {
+        SetWindowTextW(state->trans_model,
+                       state->translation.open_ai_model.c_str());
+        EnableWindow(state->trans_model, is_openai);
+    }
+    if (state->trans_api_key) {
+        EnableWindow(state->trans_api_key, online_enabled);
+    }
+    if (state->trans_test_btn) {
+        EnableWindow(state->trans_test_btn, online_enabled);
+    }
+    state->updating_translation_ui = false;
+}
+
+void CaptureTranslationControlsToState(DialogState *state) {
+    if (!state || state->updating_translation_ui) return;
+    if (state->trans_show_gloss) {
+        state->translation.show_english_gloss =
+            SendMessageW(state->trans_show_gloss, BM_GETCHECK, 0, 0) ==
+            BST_CHECKED;
+    }
+    if (state->trans_show_phonetic) {
+        state->translation.show_phonetic =
+            SendMessageW(state->trans_show_phonetic, BM_GETCHECK, 0, 0) ==
+            BST_CHECKED;
+    }
+    if (state->trans_ctrl_enter) {
+        state->translation.candidate_translation_enabled =
+            SendMessageW(state->trans_ctrl_enter, BM_GETCHECK, 0, 0) ==
+            BST_CHECKED;
+    }
+    if (state->trans_target_lang) {
+        const LRESULT lang_sel =
+            SendMessageW(state->trans_target_lang, CB_GETCURSEL, 0, 0);
+        if (lang_sel >= 0 && lang_sel <= 6) {
+            state->translation.target_language =
+                static_cast<TranslationTargetLanguage>(lang_sel);
+        }
+    }
+    // Save edits against the currently active provider before switching.
+    if (state->trans_endpoint) {
+        const std::wstring ep = ControlText(state->trans_endpoint);
+        if (state->translation.online_provider ==
+            OnlineTranslationProvider::DeepL) {
+            state->translation.deep_l_endpoint = ep;
+        } else if (state->translation.online_provider ==
+                   OnlineTranslationProvider::OpenAI) {
+            state->translation.open_ai_endpoint = ep;
+        }
+    }
+    if (state->trans_model && state->translation.online_provider ==
+                                  OnlineTranslationProvider::OpenAI) {
+        state->translation.open_ai_model = ControlText(state->trans_model);
+    }
+    if (state->trans_api_key) {
+        state->translation_api_key =
+            WideToUtf8String(ControlText(state->trans_api_key));
+    }
 }
 
 void SetStatus(DialogState *state, const std::wstring &message, bool error) {
@@ -399,6 +544,42 @@ void PopulateControls(DialogState *state) {
                                          : state->sync_dir;
         SetWindowTextW(state->sync_dir_edit, display.c_str());
     }
+
+    // Tab 4: Translation
+    if (state->trans_show_gloss) {
+        SendMessageW(
+            state->trans_show_gloss, BM_SETCHECK,
+            state->translation.show_english_gloss ? BST_CHECKED : BST_UNCHECKED,
+            0);
+    }
+    if (state->trans_show_phonetic) {
+        SendMessageW(
+            state->trans_show_phonetic, BM_SETCHECK,
+            state->translation.show_phonetic ? BST_CHECKED : BST_UNCHECKED, 0);
+    }
+    if (state->trans_ctrl_enter) {
+        SendMessageW(state->trans_ctrl_enter, BM_SETCHECK,
+                     state->translation.candidate_translation_enabled
+                         ? BST_CHECKED
+                         : BST_UNCHECKED,
+                     0);
+    }
+    if (state->trans_target_lang) {
+        SendMessageW(state->trans_target_lang, CB_SETCURSEL,
+                     static_cast<WPARAM>(state->translation.target_language),
+                     0);
+    }
+    if (state->trans_provider) {
+        SendMessageW(state->trans_provider, CB_SETCURSEL,
+                     static_cast<WPARAM>(state->translation.online_provider),
+                     0);
+    }
+    if (state->trans_api_key) {
+        SetWindowTextW(
+            state->trans_api_key,
+            Utf8ToWideString(state->translation_api_key).c_str());
+    }
+    UpdateTranslationProviderUi(state);
 }
 
 bool SaveAllSettings(DialogState *state) {
@@ -475,22 +656,14 @@ bool SaveAllSettings(DialogState *state) {
         SendMessageW(state->remember_app_check, BM_GETCHECK, 0, 0) ==
         BST_CHECKED;
 
-    std::string file_error;
-    const auto rules_path = AppRulesFilePath();
-    if (!rules_path.empty() &&
-        !SaveAppModeRulesFile(rules_path, state->rules_doc, &file_error)) {
-        SetStatus(state, L"保存 app_rules.tsv 失败，请检查文件权限。", true);
-        return false;
-    }
-
-    if (!SetConfiguredSchema(schema) || !SetTraditional(traditional) ||
-        !SetFullWidth(full_width) || !SetAsciiPunctuation(ascii_punct) ||
-        !WritePunctuationSettings(punct) || !SetAutoPairPunctuation(auto_pair) ||
-        !SetCandidateLightTheme(light_theme) ||
-        !WriteCandidateAppearance(updated) ||
-        !SetRememberAppMode(remember_app)) {
-        SetStatus(state, L"写入注册表设置失败。", true);
-        return false;
+    CaptureTranslationControlsToState(state);
+    if (state->trans_provider) {
+        const LRESULT prov_sel =
+            SendMessageW(state->trans_provider, CB_GETCURSEL, 0, 0);
+        if (prov_sel >= 0 && prov_sel <= 2) {
+            state->translation.online_provider =
+                static_cast<OnlineTranslationProvider>(prov_sel);
+        }
     }
 
     if (state->sync_dir != state->initial_sync_dir) {
@@ -511,6 +684,26 @@ bool SaveAllSettings(DialogState *state) {
             return false;
         }
         state->initial_sync_dir = state->sync_dir;
+    }
+
+    std::string file_error;
+    const auto rules_path = AppRulesFilePath();
+    if (!rules_path.empty() &&
+        !SaveAppModeRulesFile(rules_path, state->rules_doc, &file_error)) {
+        SetStatus(state, L"保存 app_rules.tsv 失败，请检查文件权限。", true);
+        return false;
+    }
+
+    if (!SetConfiguredSchema(schema) || !SetTraditional(traditional) ||
+        !SetFullWidth(full_width) || !SetAsciiPunctuation(ascii_punct) ||
+        !WritePunctuationSettings(punct) || !SetAutoPairPunctuation(auto_pair) ||
+        !SetCandidateLightTheme(light_theme) ||
+        !WriteCandidateAppearance(updated) ||
+        !SetRememberAppMode(remember_app) ||
+        !WriteTranslationSettings(state->translation) ||
+        !WriteTranslationApiKey(state->translation_api_key)) {
+        SetStatus(state, L"写入注册表或密钥存储失败。", true);
+        return false;
     }
 
     state->schema = schema;
@@ -563,9 +756,9 @@ void CreateDialogControls(HWND window, DialogState *state) {
         instance, nullptr);
 
     const wchar_t *tab_titles[] = {
-        L"输入与标点", L"外观与排版", L"应用规则", L"数据同步"
+        L"输入与标点", L"外观与排版", L"应用规则", L"数据同步", L"翻译"
     };
-    for (int i = 0; i < 4; ++i) {
+    for (int i = 0; i < 5; ++i) {
         TCITEMW tie{};
         tie.mask = TCIF_TEXT;
         tie.pszText = const_cast<wchar_t *>(tab_titles[i]);
@@ -1131,6 +1324,167 @@ void CreateDialogControls(HWND window, DialogState *state) {
     }
 
     // -------------------------------------------------------------------------
+    // Tab 4: Translation (default OFF)
+    // -------------------------------------------------------------------------
+    {
+        int y = py;
+        HWND h_trans_local = AddTabControl(
+            state, 4,
+            CreateWindowW(L"STATIC", L"离线候选词典与快捷翻译（默认关闭）",
+                          WS_CHILD, px, y, pw, S(22), window, nullptr,
+                          instance, nullptr));
+        heading_labels.push_back(h_trans_local);
+        y += S(28);
+
+        state->trans_show_gloss = AddTabControl(
+            state, 4,
+            CreateWindowW(
+                L"BUTTON", L"候选词旁显示英文简明释义",
+                WS_CHILD | WS_TABSTOP | BS_AUTOCHECKBOX, px, y, S(240), S(24),
+                window,
+                reinterpret_cast<HMENU>(
+                    static_cast<INT_PTR>(kTransShowGlossCheck)),
+                instance, nullptr));
+        state->trans_show_phonetic = AddTabControl(
+            state, 4,
+            CreateWindowW(
+                L"BUTTON", L"释义旁显示国际音标 (IPA)",
+                WS_CHILD | WS_TABSTOP | BS_AUTOCHECKBOX, px + S(256), y,
+                S(240), S(24), window,
+                reinterpret_cast<HMENU>(
+                    static_cast<INT_PTR>(kTransShowPhoneticCheck)),
+                instance, nullptr));
+        y += S(28);
+
+        state->trans_ctrl_enter = AddTabControl(
+            state, 4,
+            CreateWindowW(
+                L"BUTTON",
+                L"打字时按 Ctrl+Enter 触发候选词或短句翻译（优先查询本地词典）",
+                WS_CHILD | WS_TABSTOP | BS_AUTOCHECKBOX, px, y, pw, S(24),
+                window,
+                reinterpret_cast<HMENU>(
+                    static_cast<INT_PTR>(kTransCtrlEnterCheck)),
+                instance, nullptr));
+        y += S(32);
+
+        const int lbl_w = S(86);
+        AddTabControl(
+            state, 4,
+            CreateWindowW(L"STATIC", L"目标语言：", WS_CHILD, px, y + S(3),
+                          lbl_w, S(22), window, nullptr, instance, nullptr));
+        state->trans_target_lang = AddTabControl(
+            state, 4,
+            CreateWindowW(
+                L"COMBOBOX", L"",
+                WS_CHILD | WS_TABSTOP | CBS_DROPDOWNLIST, px + lbl_w, y,
+                S(220), S(200), window,
+                reinterpret_cast<HMENU>(
+                    static_cast<INT_PTR>(kTransTargetLangCombo)),
+                instance, nullptr));
+        for (const wchar_t *label : {L"英语 (English)", L"日语 (Japanese)",
+                                     L"韩语 (Korean)", L"法语 (French)",
+                                     L"德语 (German)", L"西班牙语 (Spanish)",
+                                     L"俄语 (Russian)"}) {
+            SendMessageW(state->trans_target_lang, CB_ADDSTRING, 0,
+                         reinterpret_cast<LPARAM>(label));
+        }
+        y += S(38);
+
+        HWND h_trans_online = AddTabControl(
+            state, 4,
+            CreateWindowW(
+                L"STATIC",
+                L"在线翻译回退（仅当按 Ctrl+Enter 且本地词典无结果或选择非英语时使用）",
+                WS_CHILD, px, y, pw, S(22), window, nullptr, instance,
+                nullptr));
+        heading_labels.push_back(h_trans_online);
+        y += S(28);
+
+        AddTabControl(
+            state, 4,
+            CreateWindowW(L"STATIC", L"在线服务：", WS_CHILD, px, y + S(3),
+                          lbl_w, S(22), window, nullptr, instance, nullptr));
+        state->trans_provider = AddTabControl(
+            state, 4,
+            CreateWindowW(
+                L"COMBOBOX", L"",
+                WS_CHILD | WS_TABSTOP | CBS_DROPDOWNLIST, px + lbl_w, y,
+                S(220), S(140), window,
+                reinterpret_cast<HMENU>(
+                    static_cast<INT_PTR>(kTransProviderCombo)),
+                instance, nullptr));
+        for (const wchar_t *label :
+             {L"仅离线（不联网）", L"OpenAI 兼容接口", L"DeepL / DeepLX"}) {
+            SendMessageW(state->trans_provider, CB_ADDSTRING, 0,
+                         reinterpret_cast<LPARAM>(label));
+        }
+        y += S(32);
+
+        AddTabControl(
+            state, 4,
+            CreateWindowW(L"STATIC", L"接口地址：", WS_CHILD, px, y + S(3),
+                          lbl_w, S(22), window, nullptr, instance, nullptr));
+        state->trans_endpoint = AddTabControl(
+            state, 4,
+            CreateWindowExW(
+                WS_EX_CLIENTEDGE, L"EDIT", L"",
+                WS_CHILD | WS_TABSTOP | ES_AUTOHSCROLL, px + lbl_w, y,
+                pw - lbl_w, S(24), window,
+                reinterpret_cast<HMENU>(
+                    static_cast<INT_PTR>(kTransEndpointEdit)),
+                instance, nullptr));
+        y += S(32);
+
+        AddTabControl(
+            state, 4,
+            CreateWindowW(L"STATIC", L"模型名称：", WS_CHILD, px, y + S(3),
+                          lbl_w, S(22), window, nullptr, instance, nullptr));
+        state->trans_model = AddTabControl(
+            state, 4,
+            CreateWindowExW(
+                WS_EX_CLIENTEDGE, L"EDIT", L"",
+                WS_CHILD | WS_TABSTOP | ES_AUTOHSCROLL, px + lbl_w, y,
+                S(220), S(24), window,
+                reinterpret_cast<HMENU>(
+                    static_cast<INT_PTR>(kTransModelEdit)),
+                instance, nullptr));
+        y += S(32);
+
+        const int test_btn_w = S(104);
+        AddTabControl(
+            state, 4,
+            CreateWindowW(L"STATIC", L"API 密钥：", WS_CHILD, px, y + S(3),
+                          lbl_w, S(22), window, nullptr, instance, nullptr));
+        state->trans_api_key = AddTabControl(
+            state, 4,
+            CreateWindowExW(
+                WS_EX_CLIENTEDGE, L"EDIT", L"",
+                WS_CHILD | WS_TABSTOP | ES_AUTOHSCROLL | ES_PASSWORD,
+                px + lbl_w, y, pw - lbl_w - test_btn_w - S(8), S(24), window,
+                reinterpret_cast<HMENU>(
+                    static_cast<INT_PTR>(kTransApiKeyEdit)),
+                instance, nullptr));
+        state->trans_test_btn = AddTabControl(
+            state, 4,
+            CreateWindowW(
+                L"BUTTON", L"测试连接", WS_CHILD | WS_TABSTOP,
+                px + pw - test_btn_w, y, test_btn_w, S(26), window,
+                reinterpret_cast<HMENU>(
+                    static_cast<INT_PTR>(kTransTestBtn)),
+                instance, nullptr));
+        y += S(32);
+
+        AddTabControl(
+            state, 4,
+            CreateWindowW(
+                L"STATIC",
+                L"提示：API 密钥使用 Windows DPAPI 加密存于本机，不会随目录同步；终端与密码管理器自动禁用在线翻译。",
+                WS_CHILD, px, y, pw, S(34), window, nullptr, instance,
+                nullptr));
+    }
+
+    // -------------------------------------------------------------------------
     // Shared Footer (Status + Action Buttons)
     // -------------------------------------------------------------------------
     const int status_y = S(kClientHeight - kMargin - 60);
@@ -1202,7 +1556,7 @@ LRESULT CALLBACK DialogWindowProc(HWND window, UINT message, WPARAM wparam,
         const auto *hdr = reinterpret_cast<const NMHDR *>(lparam);
         if (hdr && hdr->idFrom == kTabControl && hdr->code == TCN_SELCHANGE) {
             const int sel = TabCtrl_GetCurSel(state->tab);
-            if (sel >= 0 && sel < 4) {
+            if (sel >= 0 && sel < 5) {
                 ShowTab(state, sel);
             }
             return 0;
@@ -1221,11 +1575,90 @@ LRESULT CALLBACK DialogWindowProc(HWND window, UINT message, WPARAM wparam,
         return 0;
     }
 
+    case kMsgTransTestResult: {
+        TransTestResultPayload *payload =
+            reinterpret_cast<TransTestResultPayload *>(lparam);
+        if (payload) {
+            if (payload->seq == state->translation_test_seq) {
+                if (state->trans_test_btn &&
+                    state->translation.online_provider !=
+                        OnlineTranslationProvider::None) {
+                    EnableWindow(state->trans_test_btn, TRUE);
+                }
+                if (payload->result.success &&
+                    !payload->result.candidates.empty()) {
+                    SetStatus(
+                        state,
+                        L"连接测试成功（“你好”→ " +
+                            Utf8ToWideString(
+                                payload->result.candidates.front()) +
+                            L"）。",
+                        false);
+                } else {
+                    SetStatus(
+                        state,
+                        payload->result.error_message.empty()
+                            ? L"连接测试失败，请检查接口地址与 API 密钥。"
+                            : L"连接测试失败：" +
+                                  payload->result.error_message,
+                        true);
+                }
+            }
+            delete payload;
+        }
+        return 0;
+    }
+
     case WM_COMMAND: {
         const int id = LOWORD(wparam);
         const int code = HIWORD(wparam);
         if (id == kPunctModeCombo && code == CBN_SELCHANGE) {
             UpdatePunctuationCheckboxStates(state);
+            return 0;
+        }
+        if (id == kTransProviderCombo && code == CBN_SELCHANGE) {
+            ++state->translation_test_seq;
+            CaptureTranslationControlsToState(state);
+            const LRESULT sel =
+                SendMessageW(state->trans_provider, CB_GETCURSEL, 0, 0);
+            if (sel >= 0 && sel <= 2) {
+                state->translation.online_provider =
+                    static_cast<OnlineTranslationProvider>(sel);
+            }
+            UpdateTranslationProviderUi(state);
+            return 0;
+        }
+        if (id == kTransTestBtn) {
+            CaptureTranslationControlsToState(state);
+            const LRESULT sel =
+                SendMessageW(state->trans_provider, CB_GETCURSEL, 0, 0);
+            if (sel >= 0 && sel <= 2) {
+                state->translation.online_provider =
+                    static_cast<OnlineTranslationProvider>(sel);
+            }
+            if (state->translation.online_provider ==
+                OnlineTranslationProvider::None) {
+                SetStatus(state, L"请先选择在线翻译服务后再测试连接。", true);
+                return 0;
+            }
+            const uint64_t seq = ++state->translation_test_seq;
+            auto *params = new TransTestThreadParams{
+                window, state->translation, state->translation_api_key, seq};
+            if (state->trans_test_btn) {
+                EnableWindow(state->trans_test_btn, FALSE);
+            }
+            SetStatus(state, L"正在测试在线翻译连接…", false);
+            HANDLE worker = CreateThread(nullptr, 0, RunTransTestThread, params,
+                                         0, nullptr);
+            if (worker) {
+                CloseHandle(worker);
+            } else {
+                delete params;
+                if (state->trans_test_btn) {
+                    EnableWindow(state->trans_test_btn, TRUE);
+                }
+                SetStatus(state, L"无法启动连接测试线程。", true);
+            }
             return 0;
         }
         if (id == kChineseFontPick) {
@@ -1315,6 +1748,12 @@ LRESULT CALLBACK DialogWindowProc(HWND window, UINT message, WPARAM wparam,
             return 0;
         }
         if (id == kResetDefaultsBtn) {
+            ++state->translation_test_seq;
+            if (state->remember_app_check) {
+                state->remember_app =
+                    SendMessageW(state->remember_app_check, BM_GETCHECK, 0, 0) ==
+                    BST_CHECKED;
+            }
             state->schema = "flypyShape";
             state->traditional = false;
             state->full_width = false;
@@ -1323,8 +1762,10 @@ LRESULT CALLBACK DialogWindowProc(HWND window, UINT message, WPARAM wparam,
             state->punctuation = PunctuationSettings{};
             state->light_theme = false;
             state->appearance = CandidateAppearance{};
+            state->translation = TranslationSettings{};
+            state->translation_api_key.clear();
             PopulateControls(state);
-            SetStatus(state, L"已重置为默认输入与外观设置，点击“保存并应用”生效。",
+            SetStatus(state, L"已重置为默认输入、外观与翻译设置，点击“保存并应用”生效。",
                       false);
             return 0;
         }
@@ -1427,6 +1868,8 @@ AppearanceSettingsResult ShowAppearanceSettingsDialog(
     state.remember_app = RememberAppMode();
     state.initial_sync_dir = CustomSyncDirectory();
     state.sync_dir = state.initial_sync_dir;
+    state.translation = ReadTranslationSettings();
+    state.translation_api_key = ReadTranslationApiKey();
     const auto rules_path = AppRulesFilePath();
     if (!rules_path.empty()) {
         LoadAppModeRulesFile(rules_path, &state.rules_doc, nullptr);

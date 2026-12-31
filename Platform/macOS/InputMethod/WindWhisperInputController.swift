@@ -19,6 +19,13 @@ final class WindWhisperInputController: IMKInputController, @unchecked Sendable 
     private var activePredictions = [String]()
     private var predictionHighlightIndex = -1
     private var predictionGeneration: UInt64 = 0
+    private var activeTranslationItems = [TranslationChoice]()
+    private var isTranslationLoading = false
+    private var translationSourceLabel = ""
+    private var translationHighlightIndex = 0
+    private var translationGeneration: UInt64 = 0
+    private var cachedCompositionContext: ContextSnapshot?
+    private var lastContextQueryGeneration: UInt64?
     @MainActor private lazy var candidateWindow = CandidateWindowCoordinator { [weak self] action in
         self?.handleCandidateWindowAction(action)
     }
@@ -106,6 +113,7 @@ final class WindWhisperInputController: IMKInputController, @unchecked Sendable 
         session?.noteHostText("")
         contextReader.resetFallbackContext()
         dismissPredictions()
+        dismissTranslationPicker()
         applyAppInputModeOnActivation(client: inputClient)
         logger.debug("Input session activated")
     }
@@ -119,6 +127,7 @@ final class WindWhisperInputController: IMKInputController, @unchecked Sendable 
         contextReader.resetFallbackContext()
         ContextModelManager.shared.cancelComposition()
         dismissPredictions()
+        dismissTranslationPicker()
         hideInputModeIndicator()
         inputClient = nil
         logger.debug("Input session deactivated")
@@ -128,6 +137,7 @@ final class WindWhisperInputController: IMKInputController, @unchecked Sendable 
         finishComposition()
         ContextModelManager.shared.cancelComposition()
         dismissPredictions()
+        dismissTranslationPicker()
         hideCandidateWindow()
         hideInputModeIndicator()
         removeSettingsObservers()
@@ -160,6 +170,7 @@ final class WindWhisperInputController: IMKInputController, @unchecked Sendable 
             return handleModifierFlagsChanged(event, session: session, client: client)
         }
         guard let mappedKey = KeyMapper.map(event) else {
+            dismissTranslationPicker()
             dismissPredictions()
             session?.noteHostText("")
             return false
@@ -167,6 +178,31 @@ final class WindWhisperInputController: IMKInputController, @unchecked Sendable 
         guard let session else {
             logger.debug("Key passed through because no input session is available")
             return false
+        }
+        if isTranslationLoading, hasMarkedText {
+            if mappedKey.keyCode == 0xFF1B || mappedKey.keyCode == 0xFF08 {
+                dismissTranslationPicker()
+                if let snapshot = try? session.readSnapshot() {
+                    updateCandidateWindow(snapshot: snapshot, client: client)
+                }
+                return true
+            }
+            dismissTranslationPicker()
+        }
+        if !activeTranslationItems.isEmpty, hasMarkedText {
+            if handleTranslationPickerKeyDown(mappedKey, event: event, session: session, client: client) {
+                return true
+            }
+        }
+        if hasMarkedText,
+           FengYuSettingsStore.shared.snapshot.candidateTranslationEnabled,
+           mappedKey.keyCode == 0xFF0D,
+           (mappedKey.modifierMask & KeyMapper.ModifierMask.control) != 0,
+           (mappedKey.modifierMask & KeyMapper.ModifierMask.option) == 0
+        {
+            if handleCandidateTranslationTrigger(session: session, client: client) {
+                return true
+            }
         }
         if !activePredictions.isEmpty, !hasMarkedText {
             if handlePredictionKeyDown(mappedKey, event: event, client: client) {
@@ -194,7 +230,9 @@ final class WindWhisperInputController: IMKInputController, @unchecked Sendable 
             snapshot = applyContextModelsIfComposing(snapshot, session: session, client: client)
             apply(snapshot, to: client)
             if shouldPredict, let committed = snapshot.commitText, !committed.isEmpty {
-                contextReader.recordCommittedText(committed)
+                if !ContextReader.isRestrictedClient(bundleIdentifier: client.bundleIdentifier()) {
+                    contextReader.recordCommittedText(committed)
+                }
                 if FengYuSettingsStore.shared.snapshot.contextNextWordPredictionEnabled {
                     triggerNextWordPrediction(client: client)
                 }
@@ -263,6 +301,13 @@ final class WindWhisperInputController: IMKInputController, @unchecked Sendable 
         )
         do {
             let snapshot = try session.readSnapshot()
+            if snapshot.composition == nil {
+                dismissTranslationPicker()
+                ContextModelManager.shared.cancelRerank()
+                ContextModelManager.shared.cancelComposition()
+                cachedCompositionContext = nil
+                lastContextQueryGeneration = nil
+            }
             apply(snapshot, to: client)
             if let previousASCIIMode,
                 let indicatorState = InputModeIndicatorTransition.state(
@@ -270,12 +315,16 @@ final class WindWhisperInputController: IMKInputController, @unchecked Sendable 
                     after: snapshot.status.isASCIIMode
                 )
             {
+                dismissTranslationPicker()
+                dismissPredictions()
                 AppInputModeCoordinator.shared.recordModeChange(
                     bundleIdentifier: client.bundleIdentifier(),
                     isASCIIMode: snapshot.status.isASCIIMode,
                     rememberLastMode: FengYuSettingsStore.shared.snapshot.rememberAppInputMode
                 )
                 presentInputModeIndicator(indicatorState, client: client)
+            } else if snapshot.status.isASCIIMode {
+                dismissPredictions()
             }
         } catch {
             logger.error("Unable to refresh modifier state: \(error.localizedDescription, privacy: .public)")
@@ -401,12 +450,19 @@ final class WindWhisperInputController: IMKInputController, @unchecked Sendable 
 
     private func applyChangedSettings() {
         finishComposition()
+        let settings = FengYuSettingsStore.shared.snapshot
+        ContextModelManager.shared.setEnabled(
+            settings.contextRecommendationEnabled
+                || settings.contextSentenceCompositionEnabled
+                || settings.contextNextWordPredictionEnabled
+        )
+        NativeRuntime.shared.preloadTranslationGlossaryIfNeeded()
         guard let session else {
             ensureSession()
             return
         }
         do {
-            try FengYuSettingsStore.shared.snapshot.apply(to: session)
+            try settings.apply(to: session)
             didLogSessionError = false
         } catch {
             logger.error("Unable to apply settings: \(error.localizedDescription, privacy: .public)")
@@ -422,6 +478,12 @@ final class WindWhisperInputController: IMKInputController, @unchecked Sendable 
     }
 
     private func finishComposition() {
+        ContextModelManager.shared.cancelRerank()
+        ContextModelManager.shared.cancelComposition()
+        dismissTranslationPicker()
+        dismissPredictions()
+        cachedCompositionContext = nil
+        lastContextQueryGeneration = nil
         hideCandidateWindow()
         guard let session, let client = inputClient else {
             hasMarkedText = false
@@ -480,6 +542,22 @@ final class WindWhisperInputController: IMKInputController, @unchecked Sendable 
         }
 
         let accepted: Bool
+        if isTranslationLoading, hasMarkedText {
+            dismissTranslationPicker()
+            if let snapshot = try? session.readSnapshot() {
+                updateCandidateWindow(snapshot: snapshot, client: client)
+            }
+            return
+        }
+        if !activeTranslationItems.isEmpty, hasMarkedText {
+            switch action {
+            case .selectCandidate(let index):
+                commitTranslationChoice(at: index, session: session, client: client)
+                return
+            case .page:
+                return
+            }
+        }
         if !activePredictions.isEmpty, !hasMarkedText {
             switch action {
             case .selectCandidate(let index):
@@ -508,7 +586,9 @@ final class WindWhisperInputController: IMKInputController, @unchecked Sendable 
                let committed = snapshot.commitText,
                !committed.isEmpty
             {
-                contextReader.recordCommittedText(committed)
+                if !ContextReader.isRestrictedClient(bundleIdentifier: client.bundleIdentifier()) {
+                    contextReader.recordCommittedText(committed)
+                }
                 if FengYuSettingsStore.shared.snapshot.contextNextWordPredictionEnabled {
                     triggerNextWordPrediction(client: client)
                 }
@@ -524,7 +604,8 @@ final class WindWhisperInputController: IMKInputController, @unchecked Sendable 
     private func presentCandidateWindow(
         menu: MenuSnapshot,
         anchorRect: NSRect,
-        clientWindowLevel: CGWindowLevel
+        clientWindowLevel: CGWindowLevel,
+        preedit: String? = nil
     ) {
         let updateToken = candidateWindowUpdateGate.beginUpdate()
         runOnMainActor { [weak self] in
@@ -534,7 +615,8 @@ final class WindWhisperInputController: IMKInputController, @unchecked Sendable 
             self.candidateWindow.update(
                 menu: menu,
                 anchorRect: anchorRect,
-                clientWindowLevel: clientWindowLevel
+                clientWindowLevel: clientWindowLevel,
+                preedit: preedit
             )
         }
     }
@@ -555,7 +637,10 @@ final class WindWhisperInputController: IMKInputController, @unchecked Sendable 
         client: IMKTextInput
     ) -> InputSnapshot {
         guard snapshot.composition != nil else {
+            ContextModelManager.shared.cancelRerank()
             ContextModelManager.shared.cancelComposition()
+            cachedCompositionContext = nil
+            lastContextQueryGeneration = nil
             return snapshot
         }
         dismissPredictions(keepingWindowIfComposing: true)
@@ -567,56 +652,96 @@ final class WindWhisperInputController: IMKInputController, @unchecked Sendable 
 
         let info = session.compositionContextInfo()
         guard !info.isSpecialMode, !info.candidates.isEmpty else {
+            ContextModelManager.shared.cancelRerank()
+            ContextModelManager.shared.cancelComposition()
             return snapshot
         }
-        let skipRerankForCustom = (info.schema == .flypy && info.firstCandidateIsCustom)
+        // Navigation/paging keeps queryGeneration unchanged: do not re-infer or snap back to page 1.
+        guard lastContextQueryGeneration != info.queryGeneration else {
+            return snapshot
+        }
+        lastContextQueryGeneration = info.queryGeneration
 
-        let contextSnap = contextReader.readContext(from: client, readRight: false)
+        let contextSnap: ContextSnapshot
+        if let cached = cachedCompositionContext {
+            contextSnap = cached
+        } else {
+            contextSnap = contextReader.readContext(from: client, readRight: false)
+            cachedCompositionContext = contextSnap
+        }
         guard !contextSnap.isSecureOrRestricted else {
+            ContextModelManager.shared.cancelRerank()
+            ContextModelManager.shared.cancelComposition()
             return snapshot
         }
 
-        var workingSnapshot = snapshot
+        let skipRerankForCustom = (info.schema == .flypy && info.firstCandidateIsCustom)
+        let expectedGeneration = info.queryGeneration
+
         if settings.contextRecommendationEnabled, !skipRerankForCustom, info.candidates.count >= 2 {
             let syllables = info.pinyinUnits.map(\.syllable)
-            if let result = ContextModelManager.shared.rerankIfLoaded(
+            ContextModelManager.shared.scheduleRerank(
                 context: contextSnap.left,
                 syllables: syllables,
                 candidates: info.candidates,
                 isTraditional: info.isTraditional
-            ) {
-                var changed = false
-                if result.promoted {
-                    changed = session.applyContextualRecommendation(
-                        text: result.topCandidate,
-                        insertIfMissing: false,
-                        expectedGeneration: info.queryGeneration
-                    )
-                } else if result.isRecommended {
-                    changed = session.markTopCandidateRecommended(
-                        expectedGeneration: info.queryGeneration
-                    )
-                }
-                if changed, let updated = try? session.readSnapshot() {
-                    workingSnapshot = updated
+            ) { [weak self] result in
+                guard let result else { return }
+                DispatchQueue.main.async {
+                    guard let self,
+                          !self.isTranslationLoading,
+                          self.activeTranslationItems.isEmpty,
+                          self.hasMarkedText,
+                          let activeSession = self.session,
+                          let activeClient = self.inputClient
+                    else {
+                        return
+                    }
+                    let changed: Bool
+                    if result.promoted {
+                        changed = activeSession.applyContextualRecommendation(
+                            text: result.topCandidate,
+                            insertIfMissing: false,
+                            expectedGeneration: expectedGeneration
+                        )
+                    } else if result.isRecommended {
+                        changed = activeSession.markTopCandidateRecommended(
+                            expectedGeneration: expectedGeneration
+                        )
+                    } else {
+                        changed = false
+                    }
+                    guard changed,
+                          let updatedSnapshot = try? activeSession.readSnapshot(),
+                          updatedSnapshot.composition != nil
+                    else {
+                        return
+                    }
+                    self.updateCandidateWindow(snapshot: updatedSnapshot, client: activeClient)
                 }
             }
+        } else {
+            ContextModelManager.shared.cancelRerank()
         }
 
         if settings.contextSentenceCompositionEnabled,
            (info.schema == .fullPinyin || info.schema == .flypyPhonetic),
            info.pinyinUnits.count >= 3
         {
-            let expectedGeneration = info.queryGeneration
             ContextModelManager.shared.scheduleComposition(
                 context: contextSnap.left,
                 units: info.pinyinUnits,
-                isTraditional: info.isTraditional,
-                generation: expectedGeneration
+                isTraditional: info.isTraditional
             ) { [weak self] results in
                 guard let best = results?.first, !best.text.isEmpty else { return }
                 DispatchQueue.main.async {
-                    guard let self, let activeSession = self.session, let activeClient = self.inputClient else {
+                    guard let self,
+                          !self.isTranslationLoading,
+                          self.activeTranslationItems.isEmpty,
+                          self.hasMarkedText,
+                          let activeSession = self.session,
+                          let activeClient = self.inputClient
+                    else {
                         return
                     }
                     let changed = activeSession.applyContextualRecommendation(
@@ -633,9 +758,11 @@ final class WindWhisperInputController: IMKInputController, @unchecked Sendable 
                     self.updateCandidateWindow(snapshot: updatedSnapshot, client: activeClient)
                 }
             }
+        } else {
+            ContextModelManager.shared.cancelComposition()
         }
 
-        return workingSnapshot
+        return snapshot
     }
 
     private static func isCandidateCommitKey(
@@ -664,11 +791,12 @@ final class WindWhisperInputController: IMKInputController, @unchecked Sendable 
         }
     }
 
-    private func triggerNextWordPrediction(client: IMKTextInput) {
+    private func triggerNextWordPrediction(client: IMKTextInput, hideOnEmpty: Bool = false) {
         let contextSnap = contextReader.readContext(from: client, readRight: true)
         guard !contextSnap.isSecureOrRestricted,
               !contextSnap.left.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         else {
+            if hideOnEmpty { hideCandidateWindow() }
             return
         }
         predictionGeneration &+= 1
@@ -678,16 +806,20 @@ final class WindWhisperInputController: IMKInputController, @unchecked Sendable 
             left: contextSnap.left,
             right: contextSnap.right,
             isTraditional: !settings.usesSimplifiedChinese,
-            usesASCIIPunctuation: settings.usesASCIIPunctuation,
-            generation: expectedGeneration
+            usesASCIIPunctuation: settings.usesASCIIPunctuation
         ) { [weak self] words in
             DispatchQueue.main.async {
                 guard let self,
                       self.predictionGeneration == expectedGeneration,
                       !self.hasMarkedText,
-                      let activeClient = self.inputClient,
-                      !words.isEmpty
+                      let activeClient = self.inputClient
                 else {
+                    return
+                }
+                guard !words.isEmpty else {
+                    if hideOnEmpty {
+                        self.hideCandidateWindow()
+                    }
                     return
                 }
                 self.activePredictions = words
@@ -753,9 +885,11 @@ final class WindWhisperInputController: IMKInputController, @unchecked Sendable 
         predictionHighlightIndex = -1
         client.insertText(chosen, replacementRange: NSRange(location: NSNotFound, length: NSNotFound))
         session?.noteHostText(chosen)
-        contextReader.recordCommittedText(chosen)
+        if !ContextReader.isRestrictedClient(bundleIdentifier: client.bundleIdentifier()) {
+            contextReader.recordCommittedText(chosen)
+        }
         if FengYuSettingsStore.shared.snapshot.contextNextWordPredictionEnabled {
-            triggerNextWordPrediction(client: client)
+            triggerNextWordPrediction(client: client, hideOnEmpty: true)
         } else {
             hideCandidateWindow()
         }
@@ -796,6 +930,232 @@ final class WindWhisperInputController: IMKInputController, @unchecked Sendable 
         if wasActive && !keepingWindowIfComposing && !hasMarkedText {
             hideCandidateWindow()
         }
+    }
+
+    private func handleCandidateTranslationTrigger(
+        session: InputSession,
+        client: IMKTextInput
+    ) -> Bool {
+        guard let target = session.highlightedCandidateForTranslation() else {
+            return false
+        }
+        ContextModelManager.shared.cancelRerank()
+        ContextModelManager.shared.cancelComposition()
+        let settings = FengYuSettingsStore.shared.snapshot
+        if settings.translationTargetLanguage == .en, !settings.preferOnlineTranslation {
+            let offlineItems = session.lookupOfflineTranslations(for: target.sourceText)
+            if offlineItems.count == 1 {
+                commitTranslationText(offlineItems[0].text, session: session, client: client)
+                return true
+            }
+            if offlineItems.count >= 2 {
+                presentTranslationPicker(
+                    items: offlineItems.map { TranslationChoice(text: $0.text, phonetic: $0.phonetic) },
+                    sourceLabel: target.displayText,
+                    client: client
+                )
+                return true
+            }
+        }
+
+        let isRestricted = ContextReader.isRestrictedClient(bundleIdentifier: client.bundleIdentifier())
+        let allowOnline = !isRestricted && settings.onlineTranslationProvider != .none
+        let provider = settings.onlineTranslationProvider
+        let endpoint = settings.activeOnlineTranslationEndpoint
+        let modelName = settings.onlineTranslationModel
+        let targetLang = settings.translationTargetLanguage
+        let apiKey = allowOnline ? TranslationCredentialStore.readAPIKey() : ""
+
+        translationGeneration &+= 1
+        isTranslationLoading = true
+        activeTranslationItems = []
+        let expectedTransGen = translationGeneration
+        let expectedSessionGen = target.generation
+        let expectedSourceText = target.sourceText
+        presentTranslationStatus(label: "翻译中：\(target.displayText)", client: client)
+
+        Task {
+            let choices = await TranslationService.shared.translateAsync(
+                text: expectedSourceText,
+                targetLanguage: targetLang,
+                provider: provider,
+                endpoint: endpoint,
+                model: modelName,
+                apiKey: apiKey,
+                allowOnline: allowOnline
+            )
+            await MainActor.run { [weak self] in
+                guard let self,
+                      self.isTranslationLoading,
+                      self.translationGeneration == expectedTransGen,
+                      self.hasMarkedText,
+                      let activeSession = self.session,
+                      let activeClient = self.inputClient,
+                      let currentTarget = activeSession.highlightedCandidateForTranslation(),
+                      currentTarget.generation == expectedSessionGen,
+                      currentTarget.sourceText == expectedSourceText
+                else {
+                    return
+                }
+                self.isTranslationLoading = false
+                if choices.count == 1 {
+                    self.commitTranslationText(choices[0].text, session: activeSession, client: activeClient)
+                } else if choices.count >= 2 {
+                    self.presentTranslationPicker(
+                        items: choices,
+                        sourceLabel: target.displayText,
+                        client: activeClient
+                    )
+                } else if let snapshot = try? activeSession.readSnapshot() {
+                    self.updateCandidateWindow(snapshot: snapshot, client: activeClient)
+                }
+            }
+        }
+        return true
+    }
+
+    private func handleTranslationPickerKeyDown(
+        _ mappedKey: MappedKey,
+        event: NSEvent,
+        session: InputSession,
+        client: IMKTextInput
+    ) -> Bool {
+        if mappedKey.keyCode == 0xFF1B || mappedKey.keyCode == 0xFF08 { // Esc / Backspace
+            dismissTranslationPicker()
+            if let snapshot = try? session.readSnapshot() {
+                updateCandidateWindow(snapshot: snapshot, client: client)
+            }
+            return true
+        }
+        if mappedKey.modifierMask == 0 {
+            switch mappedKey.keyCode {
+            case 0xFF51, 0xFF52: // Left / Up
+                translationHighlightIndex = max(0, translationHighlightIndex - 1)
+                presentTranslationPicker(
+                    items: activeTranslationItems,
+                    sourceLabel: translationSourceLabel,
+                    client: client
+                )
+                return true
+            case 0xFF53, 0xFF54: // Right / Down
+                translationHighlightIndex = min(
+                    activeTranslationItems.count - 1,
+                    translationHighlightIndex + 1
+                )
+                presentTranslationPicker(
+                    items: activeTranslationItems,
+                    sourceLabel: translationSourceLabel,
+                    client: client
+                )
+                return true
+            case 0x20, 0xFF0D: // Space / Return
+                commitTranslationChoice(at: translationHighlightIndex, session: session, client: client)
+                return true
+            case 0x31...0x39:
+                let idx = Int(mappedKey.keyCode - 0x31)
+                if !event.modifierFlags.contains(.numericPad),
+                   activeTranslationItems.indices.contains(idx)
+                {
+                    commitTranslationChoice(at: idx, session: session, client: client)
+                    return true
+                }
+            default:
+                break
+            }
+        }
+        dismissTranslationPicker()
+        return false
+    }
+
+    private func presentTranslationPicker(
+        items: [TranslationChoice],
+        sourceLabel: String,
+        client: IMKTextInput
+    ) {
+        activeTranslationItems = Array(items.prefix(9))
+        translationSourceLabel = sourceLabel
+        if !activeTranslationItems.indices.contains(translationHighlightIndex) {
+            translationHighlightIndex = 0
+        }
+        guard !activeTranslationItems.isEmpty,
+              let anchorRect = CandidateAnchorResolver.anchorRect(in: client)
+        else {
+            dismissTranslationPicker()
+            return
+        }
+        let showPhonetic = FengYuSettingsStore.shared.snapshot.showPhonetic
+        let menu = MenuSnapshot(
+            pageSize: activeTranslationItems.count,
+            pageNumber: 0,
+            isLastPage: true,
+            highlightedIndex: translationHighlightIndex,
+            candidates: activeTranslationItems.map { choice in
+                let comment = (showPhonetic && choice.phonetic?.isEmpty == false)
+                    ? choice.phonetic.map { "/\($0)/" }
+                    : nil
+                return CandidateSnapshot(text: choice.text, comment: comment)
+            },
+            hasMoreCandidates: false,
+            queryGeneration: translationGeneration
+        )
+        presentCandidateWindow(
+            menu: menu,
+            anchorRect: anchorRect,
+            clientWindowLevel: client.windowLevel(),
+            preedit: "翻译：\(sourceLabel)"
+        )
+    }
+
+    private func presentTranslationStatus(label: String, client: IMKTextInput) {
+        guard let anchorRect = CandidateAnchorResolver.anchorRect(in: client) else { return }
+        let menu = MenuSnapshot(
+            pageSize: 1,
+            pageNumber: 0,
+            isLastPage: true,
+            highlightedIndex: 0,
+            candidates: [CandidateSnapshot(text: "翻译中…", comment: nil)]
+        )
+        presentCandidateWindow(
+            menu: menu,
+            anchorRect: anchorRect,
+            clientWindowLevel: client.windowLevel(),
+            preedit: label
+        )
+    }
+
+    private func commitTranslationChoice(
+        at index: Int,
+        session: InputSession,
+        client: IMKTextInput
+    ) {
+        guard activeTranslationItems.indices.contains(index) else {
+            dismissTranslationPicker()
+            return
+        }
+        commitTranslationText(activeTranslationItems[index].text, session: session, client: client)
+    }
+
+    private func commitTranslationText(
+        _ translatedText: String,
+        session: InputSession,
+        client: IMKTextInput
+    ) {
+        dismissTranslationPicker()
+        dismissPredictions(keepingWindowIfComposing: false)
+        ContextModelManager.shared.cancelComposition()
+        session.clearComposition()
+        client.insertText(translatedText, replacementRange: NSRange(location: NSNotFound, length: NSNotFound))
+        hasMarkedText = false
+        hideCandidateWindow()
+        session.noteHostText("")
+    }
+
+    private func dismissTranslationPicker() {
+        isTranslationLoading = false
+        activeTranslationItems = []
+        translationSourceLabel = ""
+        translationHighlightIndex = 0
+        translationGeneration &+= 1
     }
 
     private func presentInputModeIndicator(

@@ -1,5 +1,4 @@
 import UIKit
-import AudioToolbox
 import OSLog
 
 private enum KeyboardPreferences {
@@ -622,6 +621,8 @@ final class KeyboardViewController: UIInputViewController, UICollectionViewDataS
     private var hasMoreCandidateItems = false
     private var highlightedCandidateIndex = 0
     private var candidateLoadScheduled = false
+    private var cachedKeySoundEnabled = KeyboardSharedPreferences.defaultKeySoundEnabled
+    private var cachedHapticIntensity = CGFloat(KeyboardSharedPreferences.defaultHapticIntensity)
     private let shiftButton = KeyboardButton(type: .system)
     private let modeButton = KeyboardButton(type: .system)
     private let asciiButton = KeyboardButton(type: .system)
@@ -707,6 +708,8 @@ final class KeyboardViewController: UIInputViewController, UICollectionViewDataS
         showDoublePinyinHintsPreference = KeyboardPreferences.showDoublePinyinHints
         clipboardCapsuleEnabledPreference = KeyboardPreferences.clipboardCapsuleEnabled
         autoPairPunctuationPreference = KeyboardPreferences.autoPairPunctuation
+        cachedKeySoundEnabled = KeyboardPreferences.keySoundEnabled
+        cachedHapticIntensity = KeyboardPreferences.hapticIntensity
         _ = session?.setOption("auto_pair_punct", enabled: autoPairPunctuationPreference)
         activeSchema = FengYuSchema(rawValue: KeyboardPreferences.selectedSchemaIdentifier) ?? .flypy
         #endif
@@ -3204,14 +3207,14 @@ final class KeyboardViewController: UIInputViewController, UICollectionViewDataS
     }
 
     private func playSelectionFeedback() {
-        let intensity = KeyboardPreferences.hapticIntensity
+        let intensity = cachedHapticIntensity
         guard intensity > 0 else { return }
         selectionFeedbackGenerator?.selectionChanged()
         selectionFeedbackGenerator?.prepare()
     }
 
     private func playMediumImpactFeedback() {
-        let intensity = KeyboardPreferences.hapticIntensity
+        let intensity = cachedHapticIntensity
         guard intensity > 0 else { return }
         keyFeedbackGenerator?.impactOccurred(intensity: min(1.0, max(intensity, 0.75)))
         keyFeedbackGenerator?.prepare()
@@ -3243,7 +3246,7 @@ final class KeyboardViewController: UIInputViewController, UICollectionViewDataS
         testFeedbackCount += 1
         #endif
         playKeySound(sound)
-        let intensity = KeyboardPreferences.hapticIntensity
+        let intensity = cachedHapticIntensity
         guard intensity > 0 else { return }
         keyFeedbackGenerator?.impactOccurred(intensity: intensity)
         keyFeedbackGenerator?.prepare()
@@ -3254,8 +3257,11 @@ final class KeyboardViewController: UIInputViewController, UICollectionViewDataS
         guard testKeySoundEnabled else { return }
         testPlayedSounds.append(sound)
         #else
-        guard KeyboardPreferences.keySoundEnabled else { return }
-        AudioServicesPlaySystemSound(sound.rawValue)
+        _ = sound
+        guard cachedKeySoundEnabled else { return }
+        // Route through UIInputViewAudioFeedback so iOS respects the user's
+        // Keyboard Clicks preference and Silent/Mute state across iPhone and iPad.
+        UIDevice.current.playInputClick()
         #endif
     }
 

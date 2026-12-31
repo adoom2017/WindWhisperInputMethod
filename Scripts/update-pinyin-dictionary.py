@@ -64,7 +64,7 @@ def strip_tones(raw: str) -> str:
         if ch in "üǖǘǚǜ":
             out.append("v")
             continue
-        if ch in "êếềê̌ề":
+        if ch in "êếề":
             out.append("e")
             continue
         decomp = unicodedata.normalize("NFD", ch)

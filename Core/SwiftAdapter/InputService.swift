@@ -615,6 +615,7 @@ private final class NativeDictionary: @unchecked Sendable {
 #endif
         guard !code.isEmpty, limit > 0 else { return [] }
         let normalized = schema == .fullPinyin ? Self.normalizedPinyin(code) : code.lowercased()
+        guard !normalized.isEmpty else { return [] }
         let cacheKey = CandidateCacheKey(
             schemaIdentifier: schema.rawValue,
             code: normalized,
@@ -739,6 +740,18 @@ private final class NativeDictionary: @unchecked Sendable {
         #endif
         candidateCacheLock.unlock()
         let normalized = schema == .fullPinyin ? Self.normalizedPinyin(code) : code.lowercased()
+        guard !normalized.isEmpty else {
+            return CandidateCursor(
+                index: index,
+                code: "",
+                singleFirst: false,
+                custom: [],
+                leading: [],
+                trailing: [],
+                prefixRange: 0..<0,
+                exactRange: 0..<0
+            )
+        }
         let entries = index.entries
         let start = Self.lowerBound(in: entries, prefix: normalized)
         let exactEnd = Self.lowerBound(in: entries, prefix: normalized + "!")
@@ -1173,7 +1186,12 @@ private final class NativeDictionary: @unchecked Sendable {
 
     static let flypyPairToSyllable: [String: String] = {
         var map = [String: String]()
-        for syllable in validPinyinSyllables {
+        // Prefer longer canonical syllables deterministically (e.g. "luo" over "lo" for "lo").
+        let ordered = validPinyinSyllables.sorted {
+            if $0.count != $1.count { return $0.count > $1.count }
+            return $0 < $1
+        }
+        for syllable in ordered {
             if let code = flypySyllable(syllable), map[code] == nil {
                 map[code] = syllable
             }
@@ -2140,12 +2158,97 @@ private enum DynamicCommandEngine {
     }
 }
 
+#if os(macOS)
+private final class NativeTranslationGlossary: @unchecked Sendable {
+    struct Entry: Sendable {
+        let items: [(english: String, phonetic: String?)]
+        let firstPlain: String
+        let firstWithPhonetic: String
+    }
+
+    private let url: URL
+    private let lock = NSLock()
+    private var loaded = false
+    private var table = [String: Entry]()
+
+    init(url: URL) {
+        self.url = url
+    }
+
+    private func ensureLoaded() -> [String: Entry] {
+        lock.lock()
+        defer { lock.unlock() }
+        if loaded {
+            return table
+        }
+        loaded = true
+        guard FileManager.default.fileExists(atPath: url.path),
+              let content = try? String(contentsOf: url, encoding: .utf8)
+        else {
+            return table
+        }
+        var parsed = [String: Entry]()
+        for rawLine in content.split(whereSeparator: \.isNewline) {
+            if rawLine.isEmpty || rawLine.hasPrefix("#") { continue }
+            let cols = rawLine.split(separator: "\t", omittingEmptySubsequences: false)
+            guard cols.count >= 2, !cols[0].isEmpty, !cols[1].isEmpty else { continue }
+            let zh = String(cols[0])
+            let ens = cols[1].split(separator: "|", omittingEmptySubsequences: false).map(String.init)
+            let ipas = cols.count >= 3
+                ? cols[2].split(separator: "|", omittingEmptySubsequences: false).map(String.init)
+                : []
+            var items = [(english: String, phonetic: String?)]()
+            items.reserveCapacity(ens.count)
+            for (idx, en) in ens.enumerated() where !en.isEmpty {
+                let rawIpa = idx < ipas.count ? ipas[idx] : ""
+                items.append((english: en, phonetic: rawIpa.isEmpty ? nil : rawIpa))
+            }
+            guard let first = items.first else { continue }
+            let withPhonetic = first.phonetic.map { "\(first.english) /\($0)/" } ?? first.english
+            parsed[zh] = Entry(items: items, firstPlain: first.english, firstWithPhonetic: withPhonetic)
+        }
+        table = parsed
+        return table
+    }
+
+    func preloadAsync() {
+        lock.lock()
+        let alreadyLoaded = loaded
+        lock.unlock()
+        guard !alreadyLoaded else { return }
+        DispatchQueue.global(qos: .utility).async { [self] in
+            _ = self.ensureLoaded()
+        }
+    }
+
+    func firstGloss(for simplifiedText: String, includePhonetic: Bool) -> String? {
+        guard !simplifiedText.isEmpty,
+              let entry = ensureLoaded()[simplifiedText]
+        else {
+            return nil
+        }
+        return includePhonetic ? entry.firstWithPhonetic : entry.firstPlain
+    }
+
+    func lookup(for text: String) -> [(text: String, phonetic: String?)] {
+        let simplified = text.applyingTransform(StringTransform(rawValue: "Hant-Hans"), reverse: false) ?? text
+        guard let entry = ensureLoaded()[simplified] else {
+            return []
+        }
+        return entry.items.map { (text: $0.english, phonetic: $0.phonetic) }
+    }
+}
+#endif
+
 final class InputService: @unchecked Sendable {
     let paths: InputServicePaths
     let version = "native-1.0"
     fileprivate let dictionary: NativeDictionary
     fileprivate let candidateLimit: Int?
     fileprivate let userFrequency: NativeUserFrequency
+#if os(macOS)
+    fileprivate let glossary: NativeTranslationGlossary
+#endif
     private let lock = NSLock()
     private var activeSessions = 0
 
@@ -2178,6 +2281,11 @@ final class InputService: @unchecked Sendable {
             enabledSchemas: enabledSchemas,
             buildsRankedIndexes: candidateLimit == nil
         )
+#if os(macOS)
+        glossary = NativeTranslationGlossary(
+            url: paths.sharedData.appendingPathComponent("zh-en.tsv")
+        )
+#endif
         _ = minLogLevel
     }
 
@@ -2192,6 +2300,12 @@ final class InputService: @unchecked Sendable {
     func reloadUserFrequency() {
         userFrequency.reload(forceAll: true)
     }
+
+#if os(macOS)
+    func preloadTranslationGlossary() {
+        glossary.preloadAsync()
+    }
+#endif
 
 #if os(iOS)
     func reloadCustomWords() throws {
@@ -2287,6 +2401,8 @@ final class InputSession: @unchecked Sendable {
         "punct_caret": true,
         "punct_underscore": true,
         "punct_yuan": false,
+        "show_english_gloss": false,
+        "show_phonetic": false,
     ]
     private var leftShiftPending = false
     // Last ASCII character that reached the host literally; lets "3." and
@@ -2653,6 +2769,11 @@ final class InputSession: @unchecked Sendable {
             selectionRange: NSRange(location: compositionText.utf16.count, length: 0),
             cursorPosition: compositionText.utf16.count
         )
+        let showGloss = options["show_english_gloss"] == true
+            && reverseLookupMarkerOffset == nil
+            && buffer.first != "="
+            && buffer.first != ";"
+        let showPhonetic = options["show_phonetic"] == true
         return InputSnapshot(
             commitText: commit,
             commitCursorBack: commitCursorBack,
@@ -2662,11 +2783,23 @@ final class InputSession: @unchecked Sendable {
                 pageNumber: pageNumber,
                 isLastPage: pageEnd >= candidates.count && !hasMoreCandidates,
                 highlightedIndex: max(0, highlightedIndex - pageStart),
-                candidates: pageCandidates.map {
-                    CandidateSnapshot(
-                        text: $0.text,
-                        comment: $0.comment,
-                        isRecommended: $0.isRecommended
+                candidates: pageCandidates.map { candidate in
+                    var resolvedComment = candidate.comment
+                    #if os(macOS)
+                    if resolvedComment == nil, showGloss {
+                        resolvedComment = service.glossary.firstGloss(
+                            for: candidate.sourceText,
+                            includePhonetic: showPhonetic
+                        )
+                    }
+                    #else
+                    _ = showGloss
+                    _ = showPhonetic
+                    #endif
+                    return CandidateSnapshot(
+                        text: candidate.text,
+                        comment: resolvedComment,
+                        isRecommended: candidate.isRecommended
                     )
                 },
                 hasMoreCandidates: hasMoreCandidates,
@@ -2681,6 +2814,36 @@ final class InputSession: @unchecked Sendable {
             )
         )
     }
+
+    struct TranslationTargetCandidate: Sendable {
+        let sourceText: String
+        let displayText: String
+        let generation: UInt64
+    }
+
+    func highlightedCandidateForTranslation() -> TranslationTargetCandidate? {
+        lock.lock()
+        defer { lock.unlock() }
+        guard !buffer.isEmpty,
+              buffer.first != "=",
+              buffer.first != ";",
+              candidates.indices.contains(highlightedIndex)
+        else {
+            return nil
+        }
+        let target = candidates[highlightedIndex]
+        return TranslationTargetCandidate(
+            sourceText: target.sourceText,
+            displayText: target.text,
+            generation: queryGeneration
+        )
+    }
+
+#if os(macOS)
+    func lookupOfflineTranslations(for text: String) -> [(text: String, phonetic: String?)] {
+        service.glossary.lookup(for: text)
+    }
+#endif
 
     func compositionContextInfo() -> CompositionContextInfo {
         lock.lock()
@@ -2717,6 +2880,14 @@ final class InputSession: @unchecked Sendable {
             return false
         }
         if let existingIndex = candidates.firstIndex(where: { $0.text == text }) {
+            if existingIndex == 0 {
+                let alreadyRecommended = candidates[0].isRecommended
+                candidates[0].isRecommended = true
+                return !alreadyRecommended
+            }
+            guard highlightedIndex == 0, pageNumber == 0 else {
+                return false
+            }
             var promoted = candidates.remove(at: existingIndex)
             promoted.isRecommended = true
             candidates.insert(promoted, at: 0)
@@ -2724,7 +2895,7 @@ final class InputSession: @unchecked Sendable {
             pageNumber = 0
             return true
         }
-        guard insertIfMissing else {
+        guard insertIfMissing, highlightedIndex == 0, pageNumber == 0 else {
             return false
         }
         candidates.insert(

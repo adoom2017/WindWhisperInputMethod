@@ -26,3 +26,11 @@ add_test(NAME punctuation COMMAND fy_engine_punctuation)
 add_executable(fy_engine_dynamic_commands tests/dynamic_commands.cpp)
 target_link_libraries(fy_engine_dynamic_commands PRIVATE fy_engine)
 add_test(NAME dynamic_commands COMMAND fy_engine_dynamic_commands)
+
+add_executable(fy_engine_translation tests/translation.cpp)
+target_include_directories(fy_engine_translation PRIVATE src)
+target_compile_definitions(fy_engine_translation PRIVATE
+  FY_DICTIONARY_PATH="${CMAKE_SOURCE_DIR}/Resources/fy.dict.yaml"
+  FY_GLOSSARY_PATH="${CMAKE_SOURCE_DIR}/Resources/zh-en.tsv")
+target_link_libraries(fy_engine_translation PRIVATE fy_engine)
+add_test(NAME translation COMMAND fy_engine_translation)

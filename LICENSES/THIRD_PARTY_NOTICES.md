@@ -35,6 +35,10 @@
 
 应用代码由项目维护者编写，使用 Apple InputMethodKit、AppKit 和 Swift 系统框架。
 
+## 离线中英翻译词表
+
+`Resources/zh-en.tsv` 由 `Scripts/build-translation-glossary.py` 生成，英文释义与音标数据源自 [skywind3000/ECDICT](https://github.com/skywind3000/ECDICT) 提交 `bc015ed2e24a7abef49fc6dbbb7fe32c1dadaf8b`，Copyright (c) 2025 Linwei，按 **MIT** 许可证使用（完整原文见 [`ECDICT-MIT.txt`](ECDICT-MIT.txt)）。
+
 ## 本机上文推理模型与运行时
 
 - **Zhiyi zhen-mini-E15M (`laya.mini.w4.onnx`)**：位于 `Resources/ContextModel/`，源自 [zhiyi-ime/zhiyi-zhen-mini-E15M](https://huggingface.co/zhiyi-ime/zhiyi-zhen-mini-E15M)（基于 `jhu-clsp/mmBERT-small`），遵循 **Apache-2.0** 许可证（原文见 `Resources/ContextModel/LICENSE`）。

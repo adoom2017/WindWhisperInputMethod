@@ -101,6 +101,10 @@ final class NativeRuntime: @unchecked Sendable {
                 service?.reloadUserFrequency()
             }
             ContextModelManager.shared.warmUpIfEnabled()
+            let translationSettings = FengYuSettingsStore.shared.snapshot
+            if translationSettings.showEnglishGloss || translationSettings.candidateTranslationEnabled {
+                service.preloadTranslationGlossary()
+            }
             logger.notice("windwhisper input engine is ready")
             return true
         } catch {
@@ -127,6 +131,15 @@ final class NativeRuntime: @unchecked Sendable {
         let session = try service.makeSession()
         try FengYuSettingsStore.shared.snapshot.apply(to: session)
         return session
+    }
+
+    func preloadTranslationGlossaryIfNeeded() {
+        let settings = FengYuSettingsStore.shared.snapshot
+        guard settings.showEnglishGloss || settings.candidateTranslationEnabled else { return }
+        stateLock.lock()
+        let service = self.service
+        stateLock.unlock()
+        service?.preloadTranslationGlossary()
     }
 
     func refreshConfiguration(paths requestedPaths: InputServicePaths? = nil) throws {

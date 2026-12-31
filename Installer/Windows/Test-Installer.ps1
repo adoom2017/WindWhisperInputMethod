@@ -48,7 +48,7 @@ try {
     if ($entry.DisplayVersion -ne $version) { throw 'Installed EXE version mismatch.' }
     $msiKey = "HKLM:\Software\Microsoft\Windows\CurrentVersion\Uninstall\$($entry.ProductCode)"
     if ((Get-ItemProperty $msiKey).SystemComponent -ne 1) { throw 'Duplicate visible MSI uninstall entry.' }
-    foreach ($name in @('fy_tsf.dll', 'fy_engine.dll', 'fy_tsf_registration.exe', 'fy.dict.yaml', 'Uninstall.exe')) {
+    foreach ($name in @('fy_tsf.dll', 'fy_engine.dll', 'fy_tsf_registration.exe', 'fy.dict.yaml', 'zh-en.tsv', 'Uninstall.exe')) {
         if (-not (Test-Path -LiteralPath (Join-Path $installedFolder $name))) {
             throw "Installed file missing: $name"
         }

@@ -71,7 +71,8 @@ executable_sha="$(/usr/bin/shasum -a 256 "$executable" | /usr/bin/awk '{print $1
 [[ "$(/usr/bin/plutil -extract inputEngineVersion raw "$manifest")" == "native-1.0" ]] \
     || fail "manifest input engine version does not match"
 
-for binary in "$executable"; do
+for binary in "$executable" "$application_path/Contents/Frameworks/libonnxruntime.dylib"; do
+    [[ -f "$binary" ]] || fail "required universal binary is missing: $binary"
     architectures="$(/usr/bin/lipo -archs "$binary")"
     [[ "$architectures" == *arm64* && "$architectures" == *x86_64* ]] \
         || fail "universal architectures are missing from $binary"
