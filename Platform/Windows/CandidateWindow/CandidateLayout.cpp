@@ -63,9 +63,9 @@ CandidateMetrics ResolveCandidateMetrics(const CandidateAppearance &raw) {
         metrics.index_gap = 4;
         metrics.comment_gap = 4;
         metrics.min_item_width = 34;
-        metrics.max_item_width = 216;
+        metrics.max_item_width = 340;
         metrics.min_vertical_width = 124;
-        metrics.max_vertical_width = 320;
+        metrics.max_vertical_width = 460;
         metrics.pager_width = 68;
         metrics.pager_height = 24;
         metrics.primary_font_size = 17;
@@ -80,9 +80,9 @@ CandidateMetrics ResolveCandidateMetrics(const CandidateAppearance &raw) {
         metrics.index_gap = 6;
         metrics.comment_gap = 8;
         metrics.min_item_width = 46;
-        metrics.max_item_width = 270;
+        metrics.max_item_width = 420;
         metrics.min_vertical_width = 160;
-        metrics.max_vertical_width = 400;
+        metrics.max_vertical_width = 580;
         metrics.pager_width = 84;
         metrics.pager_height = 32;
         metrics.primary_font_size = 20;
@@ -99,9 +99,9 @@ CandidateMetrics ResolveCandidateMetrics(const CandidateAppearance &raw) {
         metrics.index_gap = 5;
         metrics.comment_gap = 6;
         metrics.min_item_width = 40;
-        metrics.max_item_width = 240;
+        metrics.max_item_width = 380;
         metrics.min_vertical_width = 140;
-        metrics.max_vertical_width = 360;
+        metrics.max_vertical_width = 520;
         metrics.pager_width = 76;
         metrics.pager_height = 28;
         metrics.primary_font_size = 19;
@@ -209,8 +209,13 @@ CandidateLayoutResult ComputeCandidateLayout(
         const int fixed = panel_pad * 2 + gaps + pager_w;
         const int available = (std::max)(0, max_work_width - fixed);
         while (std::accumulate(item_widths.begin(), item_widths.end(), 0) > available) {
-            auto widest = std::max_element(item_widths.begin(), item_widths.end());
-            if (widest == item_widths.end() || *widest <= min_item_w) break;
+            auto widest = item_widths.size() > 1
+                              ? std::max_element(item_widths.begin() + 1, item_widths.end())
+                              : item_widths.end();
+            if (widest == item_widths.end() || *widest <= min_item_w) {
+                widest = std::max_element(item_widths.begin(), item_widths.end());
+                if (widest == item_widths.end() || *widest <= min_item_w) break;
+            }
             *widest = (std::max)(min_item_w, *widest - S(8));
         }
 

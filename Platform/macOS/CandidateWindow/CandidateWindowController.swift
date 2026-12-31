@@ -130,14 +130,6 @@ final class CandidateWindowCoordinator {
 
         let settings = FengYuSettingsStore.shared.snapshot
         let theme = CandidateWindowTheme.system(environment: .current, settings: settings)
-        apply(colorScheme: settings.colorScheme)
-        apply(theme: theme)
-        candidateView.update(
-            model: model,
-            theme: theme,
-            orientation: settings.candidateOrientation
-        )
-        let size = candidateView.preferredSize
         let screenFrames = NSScreen.screens.map(\.visibleFrame)
         guard
             let visibleFrame = CandidateWindowScreenResolver.visibleFrame(
@@ -148,6 +140,16 @@ final class CandidateWindowCoordinator {
             hide()
             return
         }
+
+        apply(colorScheme: settings.colorScheme)
+        apply(theme: theme)
+        candidateView.maximumPanelWidth = max(visibleFrame.width - 16, theme.minimumPanelWidth)
+        candidateView.update(
+            model: model,
+            theme: theme,
+            orientation: settings.candidateOrientation
+        )
+        let size = candidateView.preferredSize
 
         let wasVisible = panel.isVisible
         panel.level = NSWindow.Level(
@@ -241,6 +243,7 @@ final class CandidateListView: NSView {
     )
     var onAction: ((CandidateWindowAction) -> Void)?
     private(set) var orientation: CandidateOrientation = .horizontal
+    var maximumPanelWidth: CGFloat?
 
     private var scrollAccumulator: CGFloat = 0
     private var lastScrollAction = Date.distantPast
@@ -251,7 +254,11 @@ final class CandidateListView: NSView {
     var layout: CandidateWindowLayout {
         switch orientation {
         case .horizontal:
-            CandidateHorizontalLayout.make(model: model, theme: theme)
+            CandidateHorizontalLayout.make(
+                model: model,
+                theme: theme,
+                maximumPanelWidth: maximumPanelWidth
+            )
         case .vertical:
             CandidateVerticalLayout.make(model: model, theme: theme)
         }

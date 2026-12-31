@@ -76,7 +76,7 @@ func generate(_ input: String, allowed: Set<Character>) throws -> (text: String,
     let sourceOrder = ["flypy": 0, "pinyin": 1, "essay": 2]
     let retained = entries.values.filter {
         ($0.source == "flypy" && $0.code.count <= 4) || $0.source == "pinyin"
-            || ($0.source == "essay" && $0.weight >= 1_000)
+            || ($0.source == "essay" && $0.weight >= 3_500)
     }.sorted {
         if $0.source != $1.source { return sourceOrder[$0.source]! < sourceOrder[$1.source]! }
         if $0.order != $1.order { return $0.order < $1.order }
@@ -90,24 +90,24 @@ func generate(_ input: String, allowed: Set<Character>) throws -> (text: String,
 func verifyNormalization() throws {
     let rows = [
         "電腦\tdiannao\t500\tessay\t0",
-        "电脑\tdiannao\t2000\tessay\t2",
-        "電腦\tdiannao\t2000\tessay\t1",
+        "电脑\tdiannao\t3500\tessay\t2",
+        "電腦\tdiannao\t3500\tessay\t1",
         "電腦\tdmnc\t100\tflypy\t3",
         "電腦\tdn\t90\tflypy\t4",
         "電腦\tdmnccc\t100\tflypy\t5",
         "腦\tnao\t100\tpinyin\t6",
         "重\tzhong\t100\tpinyin\t7",
         "重\tchong\t90\tpinyin\t8",
-        "電腦\tdiannao\t2000\tpinyin\t9",
-        "腦\tnao\t999\tessay\t10",
-        "龘\tda\t2000\tessay\t11",
+        "電腦\tdiannao\t3500\tpinyin\t9",
+        "腦\tnao\t3499\tessay\t10",
+        "龘\tda\t3500\tessay\t11",
     ]
     let generated = try generate("---\n...\n" + rows.joined(separator: "\n"), allowed: Set("电脑重"))
     let expected = "---\n...\n" + [
         "电脑\tdmnc\t100\tflypy\t3", "电脑\tdn\t90\tflypy\t4",
         "脑\tnao\t100\tpinyin\t6", "重\tzhong\t100\tpinyin\t7",
-        "重\tchong\t90\tpinyin\t8", "电脑\tdiannao\t2000\tpinyin\t9",
-        "电脑\tdiannao\t2000\tessay\t1",
+        "重\tchong\t90\tpinyin\t8", "电脑\tdiannao\t3500\tpinyin\t9",
+        "电脑\tdiannao\t3500\tessay\t1",
     ].joined(separator: "\n") + "\n"
     try require(generated.text == expected, "normalization/deduplication regression")
     let repeated = try generate(generated.text, allowed: Set("电脑重"))

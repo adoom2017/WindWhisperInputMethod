@@ -70,8 +70,28 @@ int main() {
 
     bool ok = Type(session, "nihao") && FirstIs(session, "你好");
     fy_session_reset(session);
+    ok = ok && Type(session, "shuru") && FirstIs(session, "输入");
+    fy_session_reset(session);
+    ok = ok && Type(session, "haishiyiyangdegongn") &&
+         FirstIs(session, "还是一样的工n") && Contains(session, "还是一样的功n");
+    fy_session_reset(session);
     ok = ok && fy_session_select_schema(session, "flypyPhonetic", 13) &&
          Type(session, "nihc") && FirstIs(session, "你好");
+    const char *phonetic_first_cases[][2] = {
+        {"uuru", "输入"},
+        {"buhv", "不会"},
+        {"hduiyiyhdegsng", "还是一样的功能"},
+        {"hduiyiyhdegsn", "还是一样的工n"},
+        {"hduiyiyx", "还是一yx"},
+    };
+    for (const auto &item : phonetic_first_cases) {
+        fy_session_reset(session);
+        ok = ok && Type(session, item[0]) && FirstIs(session, item[1]);
+    }
+    fy_session_reset(session);
+    ok = ok && Type(session, "hduiyiyhdegsn") && Contains(session, "还是一样的功n");
+    fy_session_reset(session);
+    ok = ok && Type(session, "hduiyiy") && Contains(session, "还是一y");
     const char *phonetic_cases[][2] = {
         {"jbtmtmqihfhc", "今天天气很好"}, {"hduiyiyh", "还是一样"},
         {"womfkeyiyiqi", "我们可以一起"}, {"woxlycvege", "我想要这个"}};

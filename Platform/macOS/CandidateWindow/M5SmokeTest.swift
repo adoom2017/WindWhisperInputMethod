@@ -309,14 +309,35 @@ enum M5SmokeTest {
         let singleVertical = CandidateVerticalLayout.make(model: singlePageModel, theme: theme)
         let pagedVertical = CandidateVerticalLayout.make(model: pagedModel, theme: theme)
 
+        let overflowSingleModel = CandidateWindowModel(menu: overflowSinglePagePreviewMenu)
+        let overflowPagedModel = CandidateWindowModel(menu: overflowPagedPreviewMenu)
+        let overflowSingleHorizontal = CandidateHorizontalLayout.make(
+            model: overflowSingleModel,
+            theme: theme
+        )
+        let overflowPagedHorizontal = CandidateHorizontalLayout.make(
+            model: overflowPagedModel,
+            theme: theme
+        )
+
+        let sentenceModel = CandidateWindowModel(menu: sentencePreviewMenu)
+        let sentenceHorizontal = CandidateHorizontalLayout.make(
+            model: sentenceModel,
+            theme: theme
+        )
+        let desiredPrimaryWidth = theme.contentChromeWidth
+            + theme.typography.measure("还是一样的功能", role: .primary).width
+
         guard
             !singlePageModel.showsPagination,
             !singleHorizontal.showsPagination,
             singleHorizontal.pageFrame.width == 0,
             singleHorizontal.previousPageFrame.isEmpty,
             singleHorizontal.nextPageFrame.isEmpty,
-            singleHorizontal.candidateFrames.map(\.width).reduce(0, +)
-                > pagedHorizontal.candidateFrames.map(\.width).reduce(0, +),
+            singleHorizontal.size.width < pagedHorizontal.size.width,
+            overflowSingleHorizontal.candidateFrames.map(\.width).reduce(0, +)
+                > overflowPagedHorizontal.candidateFrames.map(\.width).reduce(0, +),
+            sentenceHorizontal.candidateFrames[0].width >= desiredPrimaryWidth - 0.5,
             (singleHorizontal.candidateFrames.last?.maxX ?? 0)
                 <= singleHorizontal.size.width - theme.horizontalPadding,
             !singleVertical.showsPagination,
@@ -325,7 +346,7 @@ enum M5SmokeTest {
                 == pagedVertical.size.height - theme.candidateHeight - theme.candidateSpacing
         else {
             throw InputEngineError.smokeAssertion(
-                "single-page candidate layout still reserved pagination chrome."
+                "single-page candidate layout still reserved pagination chrome or truncated primary sentence."
             )
         }
     }
@@ -446,6 +467,48 @@ enum M5SmokeTest {
             isLastPage: true,
             highlightedIndex: previewMenu.highlightedIndex,
             candidates: previewMenu.candidates
+        )
+    }
+
+    private static var overflowPagedPreviewMenu: MenuSnapshot {
+        MenuSnapshot(
+            pageSize: 5,
+            pageNumber: 0,
+            isLastPage: false,
+            highlightedIndex: 0,
+            candidates: [
+                CandidateSnapshot(text: "这是一个非常长的句子候选一", comment: nil),
+                CandidateSnapshot(text: "这是一个非常长的句子候选二", comment: nil),
+                CandidateSnapshot(text: "这是一个非常长的句子候选三", comment: nil),
+                CandidateSnapshot(text: "这是一个非常长的句子候选四", comment: nil),
+                CandidateSnapshot(text: "这是一个非常长的句子候选五", comment: nil),
+            ]
+        )
+    }
+
+    private static var overflowSinglePagePreviewMenu: MenuSnapshot {
+        MenuSnapshot(
+            pageSize: 5,
+            pageNumber: 0,
+            isLastPage: true,
+            highlightedIndex: 0,
+            candidates: overflowPagedPreviewMenu.candidates
+        )
+    }
+
+    private static var sentencePreviewMenu: MenuSnapshot {
+        MenuSnapshot(
+            pageSize: 5,
+            pageNumber: 0,
+            isLastPage: false,
+            highlightedIndex: 0,
+            candidates: [
+                CandidateSnapshot(text: "还是一样的功能", comment: nil),
+                CandidateSnapshot(text: "还是这样的功能", comment: nil),
+                CandidateSnapshot(text: "海市一样的功n", comment: nil),
+                CandidateSnapshot(text: "孩是一样的功能", comment: nil),
+                CandidateSnapshot(text: "害是一样的功能", comment: nil),
+            ]
         )
     }
 }

@@ -54,8 +54,7 @@ struct fy_engine {
     std::vector<size_t> prefix_order[3];
     std::unordered_map<std::string, float> bigram;
     std::unordered_map<std::string, float> trigram;
-    std::unordered_map<std::string, std::string> preferred_character;
-    std::unordered_map<std::string, int> preferred_weight;
+    double log_corpus_scale = 14.0;
 };
 
 struct fy_session {
@@ -177,14 +176,35 @@ void rebuild_indexes(fy_engine *engine) {
         engine->exact[kind].clear();
         engine->prefix_order[kind].clear();
     }
+    int max_weight = 0;
     for (size_t i = 0; i < engine->entries.size(); ++i) {
         const size_t kind = kind_index(engine->entries[i].kind);
         engine->exact[kind][engine->entries[i].code].push_back(i);
         engine->prefix_order[kind].push_back(i);
+        if (engine->entries[i].kind != Entry::Kind::Shape) {
+            max_weight = std::max(max_weight, engine->entries[i].weight);
+        }
+    }
+    engine->log_corpus_scale =
+        std::max(14.0, std::log1p(static_cast<double>(std::max(max_weight, 0))) + 2.5);
+    for (size_t kind = 0; kind < 3; ++kind) {
+        for (auto &kv : engine->exact[kind]) {
+            std::stable_sort(kv.second.begin(), kv.second.end(),
+                             [&](size_t lhs, size_t rhs) {
+                                 const Entry &a = engine->entries[lhs];
+                                 const Entry &b = engine->entries[rhs];
+                                 if (a.weight != b.weight) return a.weight > b.weight;
+                                 return a.order < b.order;
+                             });
+        }
     }
     for (auto &index : engine->prefix_order) {
         std::sort(index.begin(), index.end(), [&](size_t lhs, size_t rhs) {
-            return engine->entries[lhs].code < engine->entries[rhs].code;
+            const Entry &a = engine->entries[lhs];
+            const Entry &b = engine->entries[rhs];
+            if (a.code != b.code) return a.code < b.code;
+            if (a.weight != b.weight) return a.weight > b.weight;
+            return a.order < b.order;
         });
     }
 }
@@ -342,39 +362,53 @@ std::string display_text(const Entry &entry, bool traditional) {
                        : simplify_text(entry.source_text);
 }
 
-void add_compatibility_phrases(fy_engine *engine) {
-    // Stopgap: sentence_matches() cannot yet rank long pinyin sentences well
-    // (see docs/KNOWN_ISSUES.md), so these validation sentences are injected
-    // directly. Remove once the C++ engine ports the Swift language model.
-    const struct Phrase { const char *text; const char *pinyin; const char *phonetic; } phrases[] = {
-        {"今天天气很好", "jintiantianqihenhao", "jbtmtmqihfhc"},
-        {"还是一样", "haishiyiyang", "hduiyiyh"},
-        {"我们可以一起", "womenkeyiyiqi", "womfkeyiyiqi"},
-        {"我想要这个", "woxiangyaozhege", "woxlycvege"},
-        {"这个世界", "zhegeshijie", ""},
-        {"一起", "yiqi", ""},
-    };
-    int order = -100000;
-    for (const auto &phrase : phrases) {
-        add_entry(engine, phrase.text, phrase.pinyin, 2500000, order++, Entry::Kind::Pinyin);
-        if (phrase.phonetic[0]) {
-            add_entry(engine, phrase.text, phrase.phonetic, 2500000, order++, Entry::Kind::Phonetic);
-        }
-    }
-}
-
 struct SentencePath {
     std::string text;
     double score = 0;
     int segments = 0;
 };
 
-std::vector<Entry> sentence_matches(const fy_session *session,
-                                    const std::string &needle,
-                                    Entry::Kind kind) {
+struct SentenceMatches {
+    std::vector<Entry> complete;
+    std::vector<Entry> partial;
+};
+
+SentenceMatches sentence_matches(const fy_session *session,
+                                 const std::string &needle,
+                                 Entry::Kind kind) {
+    SentenceMatches output;
+    if (needle.empty()) return output;
+
     const auto &index = session->engine->exact[kind_index(kind)];
+    const double scale = session->engine->log_corpus_scale;
     std::vector<std::vector<SentencePath>> paths(needle.size() + 1);
     paths[0].push_back({});
+
+    auto rank_and_dedup = [&](std::vector<SentencePath> &list, size_t limit) {
+        std::vector<std::pair<size_t, double>> scored;
+        scored.reserve(list.size());
+        for (size_t i = 0; i < list.size(); ++i) {
+            const double total = list[i].score +
+                                 language_model_score(session->engine, list[i].text) * 1.5;
+            scored.emplace_back(i, total);
+        }
+        std::stable_sort(scored.begin(), scored.end(),
+                         [&](const auto &a, const auto &b) {
+                             if (a.second != b.second) return a.second > b.second;
+                             return list[a.first].text < list[b.first].text;
+                         });
+        std::vector<SentencePath> kept;
+        kept.reserve(std::min(limit, scored.size()));
+        std::unordered_map<std::string, bool> seen;
+        for (const auto &item : scored) {
+            const SentencePath &candidate = list[item.first];
+            if (!seen.emplace(candidate.text, true).second) continue;
+            kept.push_back(candidate);
+            if (kept.size() >= limit) break;
+        }
+        list = std::move(kept);
+    };
+
     for (size_t position = 0; position < needle.size(); ++position) {
         if (paths[position].empty()) continue;
         const size_t upper = std::min(needle.size(), position + 24);
@@ -382,73 +416,46 @@ std::vector<Entry> sentence_matches(const fy_session *session,
             if (kind == Entry::Kind::Phonetic && ((end - position) & 1u)) continue;
             const auto found = index.find(needle.substr(position, end - position));
             if (found == index.end()) continue;
-            std::vector<size_t> candidate_ids;
-            const auto preferred = session->engine->preferred_character.find(
-                needle.substr(position, end - position));
-            if (preferred != session->engine->preferred_character.end()) {
-                for (size_t id : found->second) {
-                    if (session->engine->entries[id].text == preferred->second) {
-                        candidate_ids.push_back(id);
-                        break;
-                    }
-                }
-            }
-            for (size_t id : found->second) {
-                if (candidate_ids.size() >= 4) break;
-                if (std::find(candidate_ids.begin(), candidate_ids.end(), id) == candidate_ids.end()) {
-                    candidate_ids.push_back(id);
-                }
-            }
-            const size_t limit = candidate_ids.size();
+            const size_t limit = std::min<size_t>(found->second.size(), 8);
             for (const SentencePath &path : paths[position]) {
                 for (size_t i = 0; i < limit; ++i) {
-                    const Entry &entry = session->engine->entries[candidate_ids[i]];
-                    const std::string token = needle.substr(position, end - position);
-                    const auto preferred = session->engine->preferred_character.find(token);
-                    const double preferred_bonus =
-                        preferred != session->engine->preferred_character.end() &&
-                                entry.text == preferred->second
-                            ? 100.0
-                            : 0.0;
+                    const Entry &entry = session->engine->entries[found->second[i]];
+                    const double token_log_prob =
+                        std::log1p(static_cast<double>(std::max(entry.weight, 0))) - scale;
                     paths[end].push_back({path.text + entry.text,
-                                          path.score + preferred_bonus +
-                                              std::log1p(std::max(entry.weight, 0)),
+                                          path.score + token_log_prob,
                                           path.segments + 1});
                 }
             }
-            if (paths[end].size() > 512) {
-                std::stable_sort(paths[end].begin(), paths[end].end(),
-                                 [](const SentencePath &a, const SentencePath &b) {
-                                     return a.score / std::max<size_t>(a.text.size(), 1) -
-                                                a.segments * 0.5 >
-                                            b.score / std::max<size_t>(b.text.size(), 1) -
-                                                b.segments * 0.5;
-                                 });
-                paths[end].resize(512);
+            if (paths[end].size() > 32) {
+                rank_and_dedup(paths[end], 24);
             }
         }
     }
-    auto &result_paths = paths[needle.size()];
-    std::stable_sort(result_paths.begin(), result_paths.end(),
-                     [&](const SentencePath &a, const SentencePath &b) {
-                         const double lhs = a.score / std::max<size_t>(a.text.size(), 1) * 0.25 -
-                                             a.segments * 4.0 +
-                                             language_model_score(session->engine, a.text);
-                         const double rhs = b.score / std::max<size_t>(b.text.size(), 1) * 0.25 -
-                                             b.segments * 4.0 +
-                                             language_model_score(session->engine, b.text);
-                         return lhs > rhs;
-                     });
-    std::vector<Entry> result;
-    std::unordered_map<std::string, bool> seen;
-    for (const SentencePath &path : result_paths) {
-        if (!seen.emplace(path.text, true).second) continue;
-        result.push_back({path.text, needle, {},
-                          static_cast<int>(path.score * 1000.0),
-                          static_cast<int>(result.size()), kind, {}, false});
-        if (result.size() >= 20) break;
+
+    if (!paths[needle.size()].empty()) {
+        rank_and_dedup(paths[needle.size()], 20);
+        for (const SentencePath &path : paths[needle.size()]) {
+            output.complete.push_back({path.text, needle, {},
+                                       static_cast<int>(path.score * 1000.0),
+                                       static_cast<int>(output.complete.size()), kind, {}, false});
+        }
+        return output;
     }
-    return result;
+
+    for (size_t best_end = needle.size(); best_end > 1;) {
+        --best_end;
+        if (paths[best_end].empty()) continue;
+        rank_and_dedup(paths[best_end], 8);
+        const std::string tail = needle.substr(best_end);
+        for (const SentencePath &path : paths[best_end]) {
+            output.partial.push_back({path.text + tail, needle, {},
+                                      static_cast<int>(path.score * 1000.0),
+                                      static_cast<int>(output.partial.size()), kind, {}, false});
+        }
+        break;
+    }
+    return output;
 }
 
 void refresh(fy_session *session) {
@@ -491,13 +498,25 @@ void refresh(fy_session *session) {
         return;
     }
     const size_t marker = raw_needle.find('~');
-    const std::string needle = marker == std::string::npos
-                                   ? raw_needle
-                                   : raw_needle.substr(0, marker);
+    std::string needle = marker == std::string::npos
+                             ? raw_needle
+                             : raw_needle.substr(0, marker);
     const std::string auxiliary = marker == std::string::npos
                                       ? std::string()
                                       : raw_needle.substr(marker + 1);
-    auto collect = [&](Entry::Kind kind) {
+    const bool shape = session->schema == "flypy" || session->schema == "flypyShape";
+    const bool phonetic = session->schema == "flypyPhonetic";
+    if (!shape && !phonetic) {
+        std::string stripped;
+        stripped.reserve(needle.size());
+        for (char c : needle) {
+            if (c != '\'') stripped.push_back(c);
+        }
+        needle = std::move(stripped);
+        if (needle.empty()) return;
+    }
+
+    auto collect_into = [&](Entry::Kind kind, std::vector<Entry> &dest) {
         const auto &entries = session->engine->entries;
         const auto &index = session->engine->prefix_order[kind_index(kind)];
         auto current = std::lower_bound(
@@ -510,50 +529,83 @@ void refresh(fy_session *session) {
             if (entry.code.rfind(needle, 0) != 0) {
                 break;
             }
-            bool matches = true;
-            if (matches && marker != std::string::npos) {
+            if (marker != std::string::npos) {
                 const std::string suffix = entry.code.substr(needle.size());
-                matches = suffix.rfind(auxiliary, 0) == 0;
+                if (suffix.rfind(auxiliary, 0) != 0) continue;
             }
-            if (matches) {
-                session->matches.push_back(entry);
-            }
+            dest.push_back(entry);
         }
     };
-    const bool shape = session->schema == "flypy" || session->schema == "flypyShape";
-    const bool phonetic = session->schema == "flypyPhonetic";
-    // Use the selected schema first.  The other encodings remain a deliberate
-    // fallback for compatibility with the shared macOS dictionary.
-    collect(marker != std::string::npos
-                ? Entry::Kind::Shape
-                : shape ? Entry::Kind::Shape
-                        : phonetic ? Entry::Kind::Phonetic : Entry::Kind::Pinyin);
-    if (marker == std::string::npos) {
-        if (session->matches.empty() && !shape) collect(Entry::Kind::Phonetic);
-        if (session->matches.empty() && !phonetic) collect(Entry::Kind::Pinyin);
-        if (session->matches.empty() && !shape) collect(Entry::Kind::Shape);
-    }
-    if (session->matches.empty() && marker == std::string::npos && !shape) {
+
+    if (marker != std::string::npos || shape) {
+        collect_into(Entry::Kind::Shape, session->matches);
+        if (marker == std::string::npos && session->matches.empty()) {
+            collect_into(Entry::Kind::Pinyin, session->matches);
+        }
+        const auto frequencies = session->engine->user_frequency.frequencies(
+            "flypyShape", raw_needle);
+        std::stable_sort(
+            session->matches.begin(), session->matches.end(),
+            [&](const Entry &lhs, const Entry &rhs) {
+                const auto lhs_frequency = frequencies.find(lhs.text);
+                const auto rhs_frequency = frequencies.find(rhs.text);
+                const double lhs_score = lhs_frequency == frequencies.end() ? 0.0 : lhs_frequency->second;
+                const double rhs_score = rhs_frequency == frequencies.end() ? 0.0 : rhs_frequency->second;
+                if (std::fabs(lhs_score - rhs_score) > 1e-9) return lhs_score > rhs_score;
+                const bool lhs_exact = marker == std::string::npos && lhs.code == needle;
+                const bool rhs_exact = marker == std::string::npos && rhs.code == needle;
+                return lhs_exact != rhs_exact ? lhs_exact > rhs_exact
+                                              : lhs.weight != rhs.weight
+                                                    ? lhs.weight > rhs.weight
+                                                    : lhs.order < rhs.order;
+            });
+    } else {
         const Entry::Kind kind = phonetic ? Entry::Kind::Phonetic : Entry::Kind::Pinyin;
-        session->matches = sentence_matches(session, needle, kind);
+        std::vector<Entry> collected;
+        collect_into(kind, collected);
+        std::vector<Entry> exact_matches;
+        std::vector<Entry> prefix_matches;
+        for (Entry &entry : collected) {
+            if (entry.code == needle) {
+                exact_matches.push_back(std::move(entry));
+            } else {
+                prefix_matches.push_back(std::move(entry));
+            }
+        }
+        auto by_weight = [](const Entry &lhs, const Entry &rhs) {
+            if (lhs.weight != rhs.weight) return lhs.weight > rhs.weight;
+            return lhs.order < rhs.order;
+        };
+        std::stable_sort(exact_matches.begin(), exact_matches.end(), by_weight);
+        std::stable_sort(prefix_matches.begin(), prefix_matches.end(), by_weight);
+
+        SentenceMatches sentence = sentence_matches(session, needle, kind);
+        if (!sentence.complete.empty()) {
+            for (Entry &e : sentence.complete) session->matches.push_back(std::move(e));
+            for (Entry &e : exact_matches) session->matches.push_back(std::move(e));
+        } else {
+            for (Entry &e : exact_matches) session->matches.push_back(std::move(e));
+        }
+        for (Entry &e : prefix_matches) session->matches.push_back(std::move(e));
+        if (exact_matches.empty() && sentence.complete.empty()) {
+            for (Entry &e : sentence.partial) session->matches.push_back(std::move(e));
+        }
+
+        const auto frequencies = session->engine->user_frequency.frequencies(
+            session->schema, raw_needle);
+        if (!frequencies.empty()) {
+            std::stable_sort(
+                session->matches.begin(), session->matches.end(),
+                [&](const Entry &lhs, const Entry &rhs) {
+                    const auto lhs_frequency = frequencies.find(lhs.text);
+                    const auto rhs_frequency = frequencies.find(rhs.text);
+                    const double lhs_score = lhs_frequency == frequencies.end() ? 0.0 : lhs_frequency->second;
+                    const double rhs_score = rhs_frequency == frequencies.end() ? 0.0 : rhs_frequency->second;
+                    if (std::fabs(lhs_score - rhs_score) > 1e-9) return lhs_score > rhs_score;
+                    return false;
+                });
+        }
     }
-    const auto frequencies = session->engine->user_frequency.frequencies(
-        shape ? "flypyShape" : session->schema, raw_needle);
-    std::stable_sort(
-        session->matches.begin(), session->matches.end(),
-        [&](const Entry &lhs, const Entry &rhs) {
-            const auto lhs_frequency = frequencies.find(lhs.text);
-            const auto rhs_frequency = frequencies.find(rhs.text);
-            const double lhs_score = lhs_frequency == frequencies.end() ? 0.0 : lhs_frequency->second;
-            const double rhs_score = rhs_frequency == frequencies.end() ? 0.0 : rhs_frequency->second;
-            if (std::fabs(lhs_score - rhs_score) > 1e-9) return lhs_score > rhs_score;
-            const bool lhs_exact = marker == std::string::npos && lhs.code == needle;
-            const bool rhs_exact = marker == std::string::npos && rhs.code == needle;
-            return lhs_exact != rhs_exact ? lhs_exact > rhs_exact
-                                          : lhs.weight != rhs.weight
-                                                ? lhs.weight > rhs.weight
-                                                : lhs.order < rhs.order;
-        });
     for (Entry &entry : session->matches) {
         entry.source_text = entry.text;
         entry.text = display_text(entry, session->traditional);
@@ -584,7 +636,7 @@ fy_engine *fy_engine_create(const char *data, size_t length) {
     if (data && length > 0) {
         const std::string contents(data, length);
         std::vector<Entry> raw_essay;
-        std::unordered_map<std::string, std::string> primary_pinyin;
+        std::unordered_map<std::string, std::pair<std::string, int>> primary_pinyin;
         size_t position = 0;
         int fallback_order = 0;
         while (position < contents.size()) {
@@ -618,44 +670,70 @@ fy_engine *fy_engine_create(const char *data, size_t length) {
                 add_entry(engine, fields[0], fields[1], weight, order, Entry::Kind::Shape,
                           source == "custom");
             } else if (source == "pinyin") {
-                add_entry(engine, fields[0], fields[1], weight, order, Entry::Kind::Pinyin);
+                std::string clean_code;
+                clean_code.reserve(fields[1].size());
+                for (char ch : lower_ascii(fields[1])) {
+                    if (ch >= 'a' && ch <= 'z') clean_code.push_back(ch);
+                }
+                if (clean_code.empty()) continue;
+                add_entry(engine, fields[0], clean_code, weight, order, Entry::Kind::Pinyin);
                 const auto chars = utf8_chars(fields[0]);
                 if (chars.size() == 1) {
-                    const std::string candidate = lower_ascii(fields[1]);
                     const auto existing = primary_pinyin.find(chars[0]);
-                    // Prefer a normal multi-letter syllable over a one-letter
-                    // compatibility shortcut (e.g. 我: wo over e).
                     if (existing == primary_pinyin.end() ||
-                        (existing->second.size() == 1 && candidate.size() > 1)) {
-                        primary_pinyin[chars[0]] = candidate;
+                        weight > existing->second.second ||
+                        (weight == existing->second.second &&
+                         existing->second.first.size() == 1 && clean_code.size() > 1)) {
+                        primary_pinyin[chars[0]] = {clean_code, weight};
                     }
                 }
-                const std::string encoded = flypy_syllable(fields[1]);
+                const std::string encoded = flypy_syllable(clean_code);
                 if (!encoded.empty()) {
                     add_entry(engine, fields[0], encoded, weight, order, Entry::Kind::Phonetic);
-                    const auto preferred = engine->preferred_weight.find(encoded);
-                    if (preferred == engine->preferred_weight.end() || weight > preferred->second) {
-                        engine->preferred_weight[encoded] = weight;
-                        engine->preferred_character[encoded] = fields[0];
-                    }
                 }
             } else if (source == "essay") {
-                raw_essay.push_back({fields[0], fields[1], {}, weight, order, Entry::Kind::Pinyin, {}, false});
+                raw_essay.push_back({fields[0], lower_ascii(fields[1]), {}, weight, order, Entry::Kind::Pinyin, {}, false});
             }
         }
         for (const Entry &essay : raw_essay) {
             const std::string simplified_text = simplify_text(essay.text);
-            observe_language_model(engine, simplified_text, essay.weight);
+            if (essay.weight >= 100) {
+                observe_language_model(engine, simplified_text, essay.weight);
+            }
+            const auto chars = utf8_chars(simplified_text);
             std::string pinyin_code;
             std::string phonetic_code;
             bool complete = true;
-            for (const std::string &character : utf8_chars(simplified_text)) {
-                const auto it = primary_pinyin.find(character);
-                if (it == primary_pinyin.end()) { complete = false; break; }
-                pinyin_code += it->second;
-                const std::string encoded = flypy_syllable(it->second);
-                if (encoded.empty()) { complete = false; break; }
-                phonetic_code += encoded;
+            if (essay.code.find('\'') != std::string::npos) {
+                std::vector<std::string> syllables;
+                size_t s_start = 0;
+                while (s_start <= essay.code.size()) {
+                    const size_t sep = essay.code.find('\'', s_start);
+                    std::string syl = essay.code.substr(
+                        s_start, sep == std::string::npos ? std::string::npos : sep - s_start);
+                    if (!syl.empty()) syllables.push_back(std::move(syl));
+                    if (sep == std::string::npos) break;
+                    s_start = sep + 1;
+                }
+                if (syllables.size() == chars.size()) {
+                    for (const std::string &syl : syllables) {
+                        const std::string encoded = flypy_syllable(syl);
+                        if (encoded.empty()) { complete = false; break; }
+                        pinyin_code += syl;
+                        phonetic_code += encoded;
+                    }
+                } else {
+                    complete = false;
+                }
+            } else {
+                for (const std::string &character : chars) {
+                    const auto it = primary_pinyin.find(character);
+                    if (it == primary_pinyin.end()) { complete = false; break; }
+                    pinyin_code += it->second.first;
+                    const std::string encoded = flypy_syllable(it->second.first);
+                    if (encoded.empty()) { complete = false; break; }
+                    phonetic_code += encoded;
+                }
             }
             if (!complete) continue;
             add_entry(engine, simplified_text, pinyin_code, essay.weight, essay.order,
@@ -663,19 +741,12 @@ fy_engine *fy_engine_create(const char *data, size_t length) {
             add_entry(engine, simplified_text, phonetic_code, essay.weight, essay.order,
                       Entry::Kind::Phonetic);
         }
-        for (const auto &entry : primary_pinyin) {
-            if (engine->preferred_character.find(entry.second) ==
-                engine->preferred_character.end()) {
-                engine->preferred_character.emplace(entry.second, entry.first);
-            }
-        }
     }
     // A missing or unreadable dictionary is a load failure, not an empty engine.
     if (engine->entries.empty()) {
         delete engine;
         return nullptr;
     }
-    add_compatibility_phrases(engine);
     rebuild_indexes(engine);
     return engine;
 }

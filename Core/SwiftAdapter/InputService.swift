@@ -113,8 +113,13 @@ private struct NativeDictionaryEntry: Sendable {
 
 private struct NativeSentencePath {
     let text: String
-    let unigramScore: Double
+    let unigramLogProb: Double
     let segmentCount: Int
+}
+
+private struct NativeSentenceMatchResult {
+    let complete: [String]
+    let partial: [String]
 }
 
 private struct NativeStatisticalLanguageModel {
@@ -182,11 +187,7 @@ private struct NativeStatisticalLanguageModel {
     }
 
     func score(path: NativeSentencePath) -> Double {
-        let characterCount = max(path.text.count, 1)
-        let normalizedUnigramScore = path.unigramScore / Double(characterCount)
-        return score(text: path.text)
-            + normalizedUnigramScore * 0.25
-            - Double(path.segmentCount) * 4.0
+        path.unigramLogProb + score(text: path.text) * 1.5
     }
 }
 
@@ -257,14 +258,17 @@ private final class NativeDictionary: @unchecked Sendable {
         private var heap = [Node]()
         private let leading: [String]
         private var leadingOffset = 0
+        private let trailing: [String]
+        private var trailingOffset = 0
         private var seen = Set<String>()
 
-        init(index: RankedIndex, code: String, singleFirst: Bool, custom: Set<String>, leading: [String], prefixRange: Range<Int>, exactRange: Range<Int>) {
+        init(index: RankedIndex, code: String, singleFirst: Bool, custom: Set<String>, leading: [String], trailing: [String] = [], prefixRange: Range<Int>, exactRange: Range<Int>) {
             self.index = index
             self.code = code
             self.singleFirst = singleFirst
             self.custom = custom
             self.leading = leading
+            self.trailing = trailing
             pushRange(prefixRange)
             // Exact entries may have user-defined priority. Their range is
             // small and is inserted separately from the unbounded prefix.
@@ -323,13 +327,17 @@ private final class NativeDictionary: @unchecked Sendable {
                     text = index.entries[node.winner].text
                     pushRange(node.range.lowerBound..<node.winner)
                     pushRange((node.winner + 1)..<node.range.upperBound)
+                } else if trailingOffset < trailing.count {
+                    text = trailing[trailingOffset]; trailingOffset += 1
                 } else { break }
                 if seen.insert(text).inserted { result.append(text) }
             }
             return result
         }
 
-        var hasMore: Bool { leadingOffset < leading.count || !heap.isEmpty }
+        var hasMore: Bool {
+            leadingOffset < leading.count || !heap.isEmpty || trailingOffset < trailing.count
+        }
     }
     private struct CandidateCacheKey: Hashable {
         let schemaIdentifier: String
@@ -355,6 +363,7 @@ private final class NativeDictionary: @unchecked Sendable {
     private var phoneticRankedIndex: RankedIndex!
     private let buildsRankedIndexes: Bool
     private let languageModel: NativeStatisticalLanguageModel
+    private let logCorpusScale: Double
     private let candidateCacheLock = NSLock()
     private var candidateCache = [CandidateCacheKey: [String]]()
     private var candidateCacheOrder = [CandidateCacheKey]()
@@ -411,11 +420,17 @@ private final class NativeDictionary: @unchecked Sendable {
         let pinyinRows = allEntries.filter { $0.source == .pinyin }.map(\.entry)
         let essayRows = allEntries.filter { $0.source == .essay }.map(\.entry)
         let characterRows = pinyinRows
-        var primaryPinyin = [Character: String]()
+        var primaryPinyin = [Character: (code: String, weight: Int)]()
         for entry in characterRows where entry.text.count == 1 {
             guard let character = entry.text.first else { continue }
-            if primaryPinyin[character] == nil {
-                primaryPinyin[character] = entry.code
+            let normalizedCode = Self.normalizedPinyin(entry.code)
+            if let existing = primaryPinyin[character] {
+                if entry.weight > existing.weight ||
+                    (entry.weight == existing.weight && existing.code.count == 1 && normalizedCode.count > 1) {
+                    primaryPinyin[character] = (normalizedCode, entry.weight)
+                }
+            } else {
+                primaryPinyin[character] = (normalizedCode, entry.weight)
             }
         }
 
@@ -451,23 +466,43 @@ private final class NativeDictionary: @unchecked Sendable {
         }
         for entry in essayRows {
             let simplified = simplifiedText(entry.text)
-            if entry.weight >= 500 {
+            if entry.weight >= 100 {
                 languageModelBuilder.observe(text: simplified, frequency: entry.weight)
             }
-            var code = ""
-            var flypyCode = ""
-            var complete = true
-            for character in simplified {
-                guard let syllable = primaryPinyin[character],
-                    let encodedSyllable = Self.flypySyllable(syllable)
-                else {
-                    complete = false
-                    break
+            let code: String
+            let flypyCode: String
+            let rawSyllables = entry.code.split(separator: "'").map { Self.normalizedPinyin(String($0)) }
+            if entry.code.contains("'") && rawSyllables.count == simplified.count && rawSyllables.allSatisfy({ !$0.isEmpty }) {
+                var encoded = ""
+                var valid = true
+                for syl in rawSyllables {
+                    guard let sp = Self.flypySyllable(syl) else {
+                        valid = false
+                        break
+                    }
+                    encoded += sp
                 }
-                code += syllable
-                flypyCode += encodedSyllable
+                guard valid else { continue }
+                code = rawSyllables.joined()
+                flypyCode = encoded
+            } else {
+                var fallbackCode = ""
+                var fallbackFlypy = ""
+                var complete = true
+                for character in simplified {
+                    guard let syllable = primaryPinyin[character]?.code,
+                        let encodedSyllable = Self.flypySyllable(syllable)
+                    else {
+                        complete = false
+                        break
+                    }
+                    fallbackCode += syllable
+                    fallbackFlypy += encodedSyllable
+                }
+                guard complete else { continue }
+                code = fallbackCode
+                flypyCode = fallbackFlypy
             }
-            guard complete else { continue }
             if needsPinyin {
                 pinyin.append(NativeDictionaryEntry(
                     text: simplified,
@@ -490,6 +525,11 @@ private final class NativeDictionary: @unchecked Sendable {
         pinyinEntries = Self.sortedForPrefixSearch(pinyin)
         flypyPhoneticEntries = Self.sortedForPrefixSearch(flypyPhonetic)
         languageModel = languageModelBuilder.build()
+        let maxWeight = max(
+            pinyinEntries.lazy.map(\.weight).max() ?? 0,
+            flypyPhoneticEntries.lazy.map(\.weight).max() ?? 0
+        )
+        logCorpusScale = max(14.0, log1p(Double(maxWeight)) + 2.5)
         if buildsRankedIndexes {
             shapeRankedIndex = RankedIndex(self.shapeEntries)
             pinyinRankedIndex = RankedIndex(pinyinEntries)
@@ -629,16 +669,17 @@ private final class NativeDictionary: @unchecked Sendable {
             return $0.order < $1.order
         }
 
-        let sentenceCandidates: [String]
+        let sentenceResult: NativeSentenceMatchResult
         switch schema {
         case .flypy:
-            sentenceCandidates = []
+            sentenceResult = NativeSentenceMatchResult(complete: [], partial: [])
         case .flypyPhonetic, .fullPinyin:
-            sentenceCandidates = Self.sentenceCandidates(
+            sentenceResult = Self.sentenceCandidates(
                 for: normalized,
                 in: entries,
                 schema: schema,
                 languageModel: languageModel,
+                logCorpusScale: logCorpusScale,
                 limit: min(limit, 20)
             )
         }
@@ -651,10 +692,16 @@ private final class NativeDictionary: @unchecked Sendable {
         } else {
             let exactMatches = matches.filter { $0.code == normalized }.map(\.text)
             let prefixMatches = matches.filter { $0.code != normalized }.map(\.text)
-            rankedMatches = Self.rankedUniqueTexts(
-                exactMatches + sentenceCandidates,
-                languageModel: languageModel
-            ) + prefixMatches
+            let leading: [String]
+            let trailing: [String]
+            if !sentenceResult.complete.isEmpty {
+                leading = Self.uniqueTexts(sentenceResult.complete + exactMatches)
+                trailing = []
+            } else {
+                leading = Self.uniqueTexts(exactMatches)
+                trailing = exactMatches.isEmpty ? sentenceResult.partial : []
+            }
+            rankedMatches = leading + prefixMatches + trailing
         }
         let personalized = frequencies.isEmpty ? rankedMatches : rankedMatches.enumerated().sorted {
             let lhs = frequencies[$0.element, default: 0], rhs = frequencies[$1.element, default: 0]
@@ -696,11 +743,32 @@ private final class NativeDictionary: @unchecked Sendable {
         let start = Self.lowerBound(in: entries, prefix: normalized)
         let exactEnd = Self.lowerBound(in: entries, prefix: normalized + "!")
         let end = Self.lowerBound(in: entries, prefix: normalized + "{")
-        let leading = schema == .flypy ? [] : Self.rankedUniqueTexts(
-            entries[start..<exactEnd].map(\.text) + Self.sentenceCandidates(
-                for: normalized, in: entries, schema: schema, languageModel: languageModel, limit: 20
-            ), languageModel: languageModel
-        )
+        let leading: [String]
+        let trailing: [String]
+        if schema == .flypy {
+            leading = []
+            trailing = []
+        } else {
+            let exactTexts = entries[start..<exactEnd].sorted {
+                if $0.weight != $1.weight { return $0.weight > $1.weight }
+                return $0.order < $1.order
+            }.map(\.text)
+            let sentenceResult = Self.sentenceCandidates(
+                for: normalized,
+                in: entries,
+                schema: schema,
+                languageModel: languageModel,
+                logCorpusScale: logCorpusScale,
+                limit: 20
+            )
+            if !sentenceResult.complete.isEmpty {
+                leading = Self.uniqueTexts(sentenceResult.complete + exactTexts)
+                trailing = []
+            } else {
+                leading = Self.uniqueTexts(exactTexts)
+                trailing = exactTexts.isEmpty ? sentenceResult.partial : []
+            }
+        }
         var personalizedLeading = [String]()
         if !frequencies.isEmpty {
             let learnedEntries = entries[start..<end].enumerated().filter {
@@ -718,7 +786,7 @@ private final class NativeDictionary: @unchecked Sendable {
                 return $0.offset < $1.offset
             }.map { $0.element.text }
             var seen = Set<String>()
-            let base = (leading + learnedEntries).filter {
+            let base = (leading + learnedEntries + trailing).filter {
                 frequencies[$0, default: 0] >= UserFrequencyDecay.pruneThreshold && seen.insert($0).inserted
             }
             personalizedLeading = base.enumerated().sorted {
@@ -728,7 +796,8 @@ private final class NativeDictionary: @unchecked Sendable {
         }
         return CandidateCursor(index: index, code: normalized,
             singleFirst: schema == .flypy && normalized.count < 4,
-            custom: custom, leading: personalizedLeading + leading, prefixRange: exactEnd..<end,
+            custom: custom, leading: personalizedLeading + leading, trailing: trailing,
+            prefixRange: exactEnd..<end,
             exactRange: schema == .flypy ? start..<exactEnd : start..<start)
     }
 
@@ -751,15 +820,18 @@ private final class NativeDictionary: @unchecked Sendable {
         in entries: [NativeDictionaryEntry],
         schema: FengYuSchema,
         languageModel: NativeStatisticalLanguageModel,
+        logCorpusScale: Double,
         limit: Int
-    ) -> [String] {
+    ) -> NativeSentenceMatchResult {
         let bytes = Array(code.utf8)
-        guard !bytes.isEmpty else { return [] }
+        guard !bytes.isEmpty else {
+            return NativeSentenceMatchResult(complete: [], partial: [])
+        }
 
-        let pathLimit = max(limit, 12)
+        let pathLimit = max(limit, 16)
         let maximumTokenLength = 24
         var paths = Array(repeating: [NativeSentencePath](), count: bytes.count + 1)
-        paths[0] = [NativeSentencePath(text: "", unigramScore: 0, segmentCount: 0)]
+        paths[0] = [NativeSentencePath(text: "", unigramLogProb: 0, segmentCount: 0)]
 
         for position in bytes.indices where !paths[position].isEmpty {
             let upperBound = min(bytes.count, position + maximumTokenLength)
@@ -769,14 +841,15 @@ private final class NativeDictionary: @unchecked Sendable {
                     continue
                 }
                 let token = String(decoding: bytes[position..<end], as: UTF8.self)
-                let tokenEntries = exactEntries(for: token, in: entries, limit: 4)
+                let tokenEntries = exactEntries(for: token, in: entries, limit: 8)
                 guard !tokenEntries.isEmpty else { continue }
 
                 for path in paths[position] {
                     for entry in tokenEntries {
+                        let tokenLogProb = log1p(Double(max(entry.weight, 0))) - logCorpusScale
                         paths[end].append(NativeSentencePath(
                             text: path.text + entry.text,
-                            unigramScore: path.unigramScore + log1p(Double(max(entry.weight, 0))),
+                            unigramLogProb: path.unigramLogProb + tokenLogProb,
                             segmentCount: path.segmentCount + 1
                         ))
                     }
@@ -789,11 +862,28 @@ private final class NativeDictionary: @unchecked Sendable {
             }
         }
 
-        return rankedUniquePaths(
-            paths[bytes.count],
-            languageModel: languageModel,
-            limit: limit
-        ).map(\.text)
+        if !paths[bytes.count].isEmpty {
+            let complete = rankedUniquePaths(
+                paths[bytes.count],
+                languageModel: languageModel,
+                limit: limit
+            ).map(\.text)
+            return NativeSentenceMatchResult(complete: complete, partial: [])
+        }
+
+        if bytes.count > 1 {
+            for bestEnd in stride(from: bytes.count - 1, through: 1, by: -1) where !paths[bestEnd].isEmpty {
+                let tail = String(decoding: bytes[bestEnd..<bytes.count], as: UTF8.self)
+                let partial = rankedUniquePaths(
+                    paths[bestEnd],
+                    languageModel: languageModel,
+                    limit: min(limit, 8)
+                ).map { $0.text + tail }
+                return NativeSentenceMatchResult(complete: [], partial: partial)
+            }
+        }
+
+        return NativeSentenceMatchResult(complete: [], partial: [])
     }
 
     private static func exactEntries(
@@ -829,19 +919,9 @@ private final class NativeDictionary: @unchecked Sendable {
             .map { $0 }
     }
 
-    private static func rankedUniqueTexts(
-        _ texts: [String],
-        languageModel: NativeStatisticalLanguageModel
-    ) -> [String] {
+    private static func uniqueTexts(_ texts: [String]) -> [String] {
         var seen = Set<String>()
-        return texts.enumerated()
-            .filter { seen.insert($0.element).inserted }
-            .map { ($0.offset, $0.element, languageModel.score(text: $0.element)) }
-            .sorted {
-                if $0.2 != $1.2 { return $0.2 > $1.2 }
-                return $0.0 < $1.0
-            }
-            .map(\.1)
+        return texts.filter { seen.insert($0).inserted }
     }
 
     private static func isCustomWordsConflictFilename(_ name: String) -> Bool {

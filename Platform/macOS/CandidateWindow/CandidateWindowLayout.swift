@@ -63,34 +63,49 @@ enum CandidateWidthDistributor {
 enum CandidateHorizontalLayout {
     static func make(
         model: CandidateWindowModel,
-        theme: CandidateWindowTheme
+        theme: CandidateWindowTheme,
+        maximumPanelWidth: CGFloat? = nil
     ) -> CandidateWindowLayout {
         let typography = theme.typography
         let contentChromeWidth = theme.contentChromeWidth
+        let effectiveMaxPanelWidth = min(
+            theme.maximumPanelWidth,
+            maximumPanelWidth ?? theme.maximumPanelWidth
+        )
+        let itemGapTotal = theme.candidateSpacing * CGFloat(max(model.entries.count - 1, 0))
+        let paginationWidth = model.showsPagination ? theme.pageIndicatorWidth : 0
+        let fixedWidth = theme.horizontalPadding * 2 + paginationWidth + itemGapTotal
+        let maximumItemsWidth = max(effectiveMaxPanelWidth - fixedWidth, 0)
+
         var minimumWidths = [CGFloat]()
-        let desiredWidths = model.entries.map { entry in
+        let desiredWidths = model.entries.enumerated().map { index, entry in
             let textWidth = typography.measure(entry.text, role: .primary).width
             let commentWidth = entry.comment.map { typography.measure($0, role: .comment).width } ?? 0
             let commentGap: CGFloat = commentWidth > 0 ? CandidateWindowTheme.commentGap : 0
-            minimumWidths.append(
-                min(
-                    max(contentChromeWidth + min(textWidth + 2, 88), theme.minimumCandidateWidth),
-                    theme.maximumCandidateWidth
-                )
-            )
-            return min(
+            let desired = min(
                 max(
                     contentChromeWidth + textWidth + commentGap + commentWidth,
                     theme.minimumCandidateWidth
                 ),
                 theme.maximumCandidateWidth
             )
+            if index == 0 {
+                let primaryMin = min(
+                    desired,
+                    min(theme.maximumCandidateWidth, max(maximumItemsWidth * 0.45, 160))
+                )
+                minimumWidths.append(max(primaryMin, min(desired, theme.minimumCandidateWidth)))
+            } else {
+                minimumWidths.append(
+                    min(
+                        max(contentChromeWidth + min(textWidth + 2, 112), theme.minimumCandidateWidth),
+                        theme.maximumCandidateWidth
+                    )
+                )
+            }
+            return desired
         }
 
-        let itemGapTotal = theme.candidateSpacing * CGFloat(max(model.entries.count - 1, 0))
-        let paginationWidth = model.showsPagination ? theme.pageIndicatorWidth : 0
-        let fixedWidth = theme.horizontalPadding * 2 + paginationWidth + itemGapTotal
-        let maximumItemsWidth = max(theme.maximumPanelWidth - fixedWidth, 0)
         let itemWidths = CandidateWidthDistributor.distribute(
             desiredWidths: desiredWidths,
             minimumWidths: minimumWidths,
@@ -108,7 +123,7 @@ enum CandidateHorizontalLayout {
         let naturalPanelWidth = max(fixedWidth + itemsWidth, preeditWidth)
         let panelWidth = min(
             max(naturalPanelWidth, theme.minimumPanelWidth),
-            theme.maximumPanelWidth
+            effectiveMaxPanelWidth
         )
 
         let hasPreedit = !(model.preedit?.isEmpty ?? true)

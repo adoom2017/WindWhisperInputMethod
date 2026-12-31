@@ -265,6 +265,13 @@ enum EngineSmokeTest {
             (.fullPinyin, "woxiangyaozhege", "我想要这个"),
             (.flypyPhonetic, "woxlycvege", "我想要这个"),
             (.fullPinyin, "zhegeshijie", "这个世界"),
+            (.flypyPhonetic, "uuru", "输入"),
+            (.fullPinyin, "shuru", "输入"),
+            (.flypyPhonetic, "buhv", "不会"),
+            (.flypyPhonetic, "uohx", "说话"),
+            (.flypyPhonetic, "jtde", "觉得"),
+            (.flypyPhonetic, "hduiyiyhdegsng", "还是一样的功能"),
+            (.fullPinyin, "haishiyiyangdegongneng", "还是一样的功能"),
         ]
         for (schema, code, expectedText) in fixtures {
             let session = try service.makeSession()
@@ -281,6 +288,34 @@ enum EngineSmokeTest {
             else {
                 throw InputEngineError.smokeAssertion(
                     "\(schema.displayName) did not decode \(code): \(snapshot.menu.candidates.map(\.text))"
+                )
+            }
+        }
+
+        // Partial-tail preservation when trailing letters do not yet form a syllable/phrase.
+        do {
+            let session = try service.makeSession()
+            try FengYuSettingsSnapshot.defaults.apply(to: session)
+            guard session.selectSchema(identifier: FengYuSchema.flypyPhonetic.rawValue),
+                  session.simulate(sequence: "hduiyiy"),
+                  try session.readSnapshot().menu.candidates.contains(where: { $0.text == "还是一y" })
+            else {
+                throw InputEngineError.smokeAssertion("flypyPhonetic partial tail hduiyiy did not include 还是一y")
+            }
+        }
+        for (schema, code, expectedFirst) in [
+            (FengYuSchema.flypyPhonetic, "hduiyiyhdegsn", "还是一样的工n"),
+            (FengYuSchema.flypyPhonetic, "hduiyiyx", "还是一yx"),
+            (FengYuSchema.fullPinyin, "haishiyiyangdegongn", "还是一样的工n"),
+        ] {
+            let session = try service.makeSession()
+            try FengYuSettingsSnapshot.defaults.apply(to: session)
+            guard session.selectSchema(identifier: schema.rawValue),
+                  session.simulate(sequence: code),
+                  try session.readSnapshot().menu.candidates.first?.text == expectedFirst
+            else {
+                throw InputEngineError.smokeAssertion(
+                    "\(schema.displayName) partial tail \(code) did not yield \(expectedFirst)"
                 )
             }
         }

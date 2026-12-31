@@ -4,6 +4,8 @@
 
 `Resources/fy.dict.yaml` 是项目内置的合并词库，包含全拼、双拼、音形和辅助候选数据。文件中的 `weight` 与 `original-order` 列保留合并前的候选优先级。
 
+其中全拼与小鹤双拼使用的 `pinyin` 单字表与 `essay` 词组表由 `Scripts/update-pinyin-dictionary.py` 生成，数据源自 [万象词库（amzxyz/rime-wanxiang-data）](https://github.com/amzxyz/rime-wanxiang-data) `wanxiang` 分支的 `zi.dict.yaml`、`jichu.dict.yaml` 与 `duoyin.dict.yaml`（经 [metasequoiaime/msime-dictionary](https://github.com/metasequoiaime/msime-dictionary) 锁定与整理），作者 amzxyz，按 [CC BY 4.0（署名 4.0 国际）](https://creativecommons.org/licenses/by/4.0/) 许可使用。
+
 词库来源、许可和生成规则以项目提交记录及 `docs/DICTIONARY_AUDIT.md` 为准。小鹤音形部分为用户自行提供的本地词库。
 
 ## iOS 小字集
