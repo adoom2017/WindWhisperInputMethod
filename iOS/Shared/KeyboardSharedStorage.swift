@@ -5,6 +5,8 @@ enum KeyboardSharedPreferences {
     static let schemaKey = "schema"
     static let hapticIntensityKey = "hapticIntensity"
     static let defaultHapticIntensity = 0.9
+    static let keySoundEnabledKey = "keySoundEnabled"
+    static let defaultKeySoundEnabled = true
     /// Show the uncommitted code in the host text field (like the system
     /// keyboards) instead of above the keys.
     static let inlineCompositionKey = "inlineComposition"
@@ -31,6 +33,24 @@ enum KeyboardSharedPreferences {
         guard value.isFinite else { return defaultHapticIntensity }
         return min(max(value, 0), 1)
     }
+
+    static func keySoundEnabled(in defaults: UserDefaults?) -> Bool {
+        guard let defaults, defaults.object(forKey: keySoundEnabledKey) != nil else {
+            return defaultKeySoundEnabled
+        }
+        return defaults.bool(forKey: keySoundEnabledKey)
+    }
+}
+
+/// Native iOS keyboard system sound IDs (`AudioToolbox` `SystemSoundID`),
+/// matching the built-in iOS/iPadOS keyboard's three acoustic categories.
+enum KeyboardKeySound: UInt32, Equatable, Sendable {
+    /// Standard character, punctuation, spacebar, and candidate click (`key_press_click.caf`).
+    case input = 1123
+    /// Backspace / delete click (`key_press_delete.caf`).
+    case delete = 1155
+    /// Modifier & control key click: Shift, 123/ABC, #+=, Return, 中/英, Globe, Dismiss (`key_press_modifier.caf`).
+    case modifier = 1156
 }
 
 enum KeyboardSharedStorage {

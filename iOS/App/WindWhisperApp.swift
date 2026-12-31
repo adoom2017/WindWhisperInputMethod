@@ -55,6 +55,12 @@ struct SettingsView: View {
     private var hapticIntensity = KeyboardSharedPreferences.defaultHapticIntensity
 
     @AppStorage(
+        KeyboardSharedPreferences.keySoundEnabledKey,
+        store: UserDefaults(suiteName: KeyboardSharedPreferences.appGroupIdentifier)
+    )
+    private var keySoundEnabled = KeyboardSharedPreferences.defaultKeySoundEnabled
+
+    @AppStorage(
         KeyboardSharedPreferences.inlineCompositionKey,
         store: UserDefaults(suiteName: KeyboardSharedPreferences.appGroupIdentifier)
     )
@@ -98,7 +104,7 @@ struct SettingsView: View {
 
                 Section {
                     SetupStep(number: 1, text: "打开“设置 → 通用 → 键盘 → 键盘”，点“添加新键盘”，选择“风语”。")
-                    SetupStep(number: 2, text: "在键盘列表中点“风语”，开启“允许完全访问”，以获得按键震动。")
+                    SetupStep(number: 2, text: "在键盘列表中点“风语”，开启“允许完全访问”，以获得按键声音与震动。")
                     SetupStep(number: 3, text: "输入时长按或轻点地球键，切换到风语。")
                     Button("打开设置") {
                         if let url = URL(string: UIApplication.openSettingsURLString) {
@@ -108,7 +114,7 @@ struct SettingsView: View {
                 } header: {
                     Text("开始使用")
                 } footer: {
-                    Text("不开启“允许完全访问”也能正常输入和选词，只是系统可能不提供按键震动。")
+                    Text("不开启“允许完全访问”也能正常输入和选词，只是系统可能不提供按键声音与震动。")
                 }
 
                 Section("试一试") {
@@ -167,19 +173,24 @@ struct SettingsView: View {
                     Text("输入括号、书名号或引号（如 （、【、《、“”、（ 等）时自动补全右半边并将光标移到符号中间。中文模式下数字后的 。 和 ： 会自动转为半角 . 和 :。")
                 }
 
-                Section("按键反馈") {
-                    HStack {
-                        Text("震动强度")
-                        Spacer()
-                        Text("\(Int(hapticIntensity * 100))%")
-                            .foregroundStyle(.secondary)
-                            .monospacedDigit()
+                Section {
+                    Toggle("按键声音", isOn: $keySoundEnabled)
+                    VStack(alignment: .leading, spacing: 8) {
+                        HStack {
+                            Text("震动强度")
+                            Spacer()
+                            Text("\(Int(hapticIntensity * 100))%")
+                                .foregroundStyle(.secondary)
+                                .monospacedDigit()
+                        }
+                        Slider(value: $hapticIntensity, in: 0...1, step: 0.05)
+                            .accessibilityLabel("震动强度")
+                            .accessibilityValue("\(Int(hapticIntensity * 100))%")
                     }
-                    Slider(value: $hapticIntensity, in: 0...1, step: 0.05)
-                        .accessibilityLabel("震动强度")
-                        .accessibilityValue("\(Int(hapticIntensity * 100))%")
-                    Text("设为 0% 可关闭按键震动。关闭“允许完全访问”时，系统可能不提供第三方键盘的震动反馈。")
-                        .foregroundStyle(.secondary)
+                } header: {
+                    Text("按键反馈")
+                } footer: {
+                    Text("按键声音使用 iOS 原生键盘音效并遵循系统音量与静音开关，适用于 iPad 等无震动马达的机型。震动强度设为 0% 可关闭按键震动。关闭“允许完全访问”时，系统可能不提供第三方键盘的按键声音与震动反馈。")
                 }
 
                 Section("隐私") {

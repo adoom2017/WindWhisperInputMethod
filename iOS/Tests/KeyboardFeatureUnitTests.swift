@@ -464,4 +464,28 @@ final class KeyboardFeatureUnitTests: XCTestCase {
             .init(text: "()", cursorBack: 1)
         )
     }
+
+    // MARK: - Key Sound Preference & Native Sound IDs
+
+    func testKeyboardKeySoundRawIDsMatchNativeIOSCategories() {
+        XCTAssertEqual(KeyboardKeySound.input.rawValue, 1123)
+        XCTAssertEqual(KeyboardKeySound.delete.rawValue, 1155)
+        XCTAssertEqual(KeyboardKeySound.modifier.rawValue, 1156)
+    }
+
+    func testKeySoundEnabledPreferenceDefaultsAndOverrides() {
+        XCTAssertTrue(KeyboardSharedPreferences.keySoundEnabled(in: nil))
+
+        let suiteName = "com.shendongchun.windwhisper.tests.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suiteName)!
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        XCTAssertTrue(KeyboardSharedPreferences.keySoundEnabled(in: defaults))
+
+        defaults.set(false, forKey: KeyboardSharedPreferences.keySoundEnabledKey)
+        XCTAssertFalse(KeyboardSharedPreferences.keySoundEnabled(in: defaults))
+
+        defaults.set(true, forKey: KeyboardSharedPreferences.keySoundEnabledKey)
+        XCTAssertTrue(KeyboardSharedPreferences.keySoundEnabled(in: defaults))
+    }
 }

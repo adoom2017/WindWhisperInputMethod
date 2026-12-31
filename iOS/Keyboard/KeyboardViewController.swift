@@ -1,4 +1,5 @@
 import UIKit
+import AudioToolbox
 import OSLog
 
 private enum KeyboardPreferences {
@@ -10,6 +11,12 @@ private enum KeyboardPreferences {
         return CGFloat(KeyboardSharedPreferences.normalizedHapticIntensity(
             defaults.double(forKey: KeyboardSharedPreferences.hapticIntensityKey)
         ))
+    }
+
+    static var keySoundEnabled: Bool {
+        KeyboardSharedPreferences.keySoundEnabled(
+            in: UserDefaults(suiteName: KeyboardSharedPreferences.appGroupIdentifier)
+        )
     }
 
     static var inlineComposition: Bool {
@@ -230,7 +237,8 @@ final class KeyboardViewController: UIInputViewController, UICollectionViewDataS
     }
 
     /// Gives the keyboard host a stable size before it lays out the extension's content.
-    private final class SelfSizingInputView: UIInputView {
+    private final class SelfSizingInputView: UIInputView, UIInputViewAudioFeedback {
+        var enableInputClicksWhenVisible: Bool { true }
         weak var keyboardRows: KeyboardRowsStack?
         var preferredHeight: CGFloat = Metrics.inputViewHeight
 
@@ -365,6 +373,7 @@ final class KeyboardViewController: UIInputViewController, UICollectionViewDataS
         private var restingTransform = CGAffineTransform.identity
         private var hintLabel: UILabel?
         var keyIdentifier: String?
+        var keySound: KeyboardKeySound = .input
         var alignsTitleForCornerHints = false {
             didSet {
                 if alignsTitleForCornerHints != oldValue {
@@ -1001,6 +1010,8 @@ final class KeyboardViewController: UIInputViewController, UICollectionViewDataS
     #if CANDIDATE_UI_TEST
     private var testLastCommit: String?
     private var testFeedbackCount = 0
+    private var testKeySoundEnabled = KeyboardSharedPreferences.defaultKeySoundEnabled
+    private var testPlayedSounds = [KeyboardKeySound]()
 
     func verifyCandidateCollection(dictionary: URL) async throws -> String {
         usesInlineComposition = false
@@ -1076,7 +1087,8 @@ final class KeyboardViewController: UIInputViewController, UICollectionViewDataS
         try verifyXiaoheKeycapHints()
         try verifyClipboardCapsule()
         try verifySmartInputAndDynamicCommands()
-        return "PASS collection: \(count) items, \(created) additional cells, \(rounds) scroll batches, selection 6/33/last, stale batch rejected, query reset, local and inline composition, predictions, learned predictions, trackpad/swipe, keycap hints, clipboard capsule, smart input & dynamic commands"
+        try verifyKeySoundFeedback()
+        return "PASS collection: \(count) items, \(created) additional cells, \(rounds) scroll batches, selection 6/33/last, stale batch rejected, query reset, local and inline composition, predictions, learned predictions, trackpad/swipe, keycap hints, clipboard capsule, smart input & dynamic commands, key sounds"
     }
 
     private func typeTestCode(_ text: String) {
@@ -1668,6 +1680,70 @@ final class KeyboardViewController: UIInputViewController, UICollectionViewDataS
         settleHost()
         try check(proxy.text == "你（）" && proxy.textBeforeCaret == "你（", "engine auto-pair commit cursor back (text=\(proxy.text), before=\(proxy.textBeforeCaret))")
     }
+
+    private func verifyKeySoundFeedback() throws {
+        func check(_ condition: Bool, _ step: String) throws {
+            guard condition else { throw InputEngineError.smokeAssertion("key-sound \(step)") }
+        }
+        let savedEnabled = testKeySoundEnabled
+        let savedLayout = layoutMode
+        let proxy = TouchTestDocumentProxy()
+        testDocumentProxy = proxy
+        defer {
+            testKeySoundEnabled = savedEnabled
+            testPlayedSounds.removeAll()
+            testDocumentProxy = nil
+            layoutMode = savedLayout
+            rebuildCharacterRows()
+            session?.clearComposition()
+            hasActiveEngineComposition = false
+            activeCompositionText = ""
+            updateCompositionDisplay("")
+        }
+
+        layoutMode = .letters
+        rebuildCharacterRows()
+        testKeySoundEnabled = true
+        testPlayedSounds.removeAll()
+
+        let letterButton = letterKeyButtons.first { $0.keyIdentifier == "a" }!
+        keyTouchDown(letterButton)
+        try check(testPlayedSounds == [.input], "letter key plays input sound")
+
+        keyTouchDown(shiftButton)
+        try check(testPlayedSounds.last == .modifier, "shift key plays modifier sound")
+
+        keyTouchDown(modeButton)
+        try check(testPlayedSounds.last == .modifier, "mode key plays modifier sound")
+
+        keyTouchDown(asciiButton)
+        try check(testPlayedSounds.last == .modifier, "ascii toggle plays modifier sound")
+
+        let deleteButton = findButtons(in: keyboardRowsStack)
+            .compactMap { $0 as? KeyboardButton }
+            .first { $0.keySound == .delete }
+        try check(deleteButton != nil, "delete key exists with .delete sound")
+        keyTouchDown(deleteButton!)
+        try check(testPlayedSounds.last == .delete, "delete key plays delete sound")
+
+        typeTestCode("ni")
+        testPlayedSounds.removeAll()
+        handleBackspaceSwipeLeftClear()
+        try check(testPlayedSounds == [.delete], "backspace swipe-left clear plays delete sound")
+
+        testPlayedSounds.removeAll()
+        typeTestCode("ni")
+        testPlayedSounds.removeAll()
+        collectionView(suggestionCollectionView, didSelectItemAt: IndexPath(item: 0, section: 0))
+        try check(testPlayedSounds == [.input], "candidate selection plays input sound")
+
+        testKeySoundEnabled = false
+        testPlayedSounds.removeAll()
+        let feedbackBefore = testFeedbackCount
+        keyTouchDown(letterButton)
+        try check(testPlayedSounds.isEmpty, "sound toggle off suppresses sound")
+        try check(testFeedbackCount == feedbackBefore + 1, "haptic path remains active when sound is off")
+    }
     #endif
 
     private func showStartupError(_ description: String) {
@@ -2059,12 +2135,12 @@ final class KeyboardViewController: UIInputViewController, UICollectionViewDataS
         row.heightAnchor.constraint(equalToConstant: Metrics.keyHeight).isActive = true
 
         if layoutMode == .letters {
-            configureIconButton(shiftButton, symbol: isCapsLocked ? "capslock.fill" : (isShifted ? "shift.fill" : "shift"), accessibilityLabel: "大写")
+            configureIconButton(shiftButton, symbol: isCapsLocked ? "capslock.fill" : (isShifted ? "shift.fill" : "shift"), accessibilityLabel: "大写", sound: .modifier)
             shiftButton.addTarget(self, action: #selector(toggleShift), for: .touchUpInside)
             row.addArrangedSubview(shiftButton)
         } else {
             let title = layoutMode == .numbers ? "#+=" : "123"
-            row.addArrangedSubview(makeActionKey(title, accessibilityLabel: "切换符号", action: #selector(toggleSymbolPage)))
+            row.addArrangedSubview(makeActionKey(title, accessibilityLabel: "切换符号", sound: .modifier, action: #selector(toggleSymbolPage)))
         }
 
         let characterStack = equalWidthStack()
@@ -2074,6 +2150,7 @@ final class KeyboardViewController: UIInputViewController, UICollectionViewDataS
         let backspace = makeIconKey(
             "delete.left",
             accessibilityLabel: "删除",
+            sound: .delete,
             action: #selector(finishBackspace(_:))
         )
         configureBackspaceGestures(for: backspace)
@@ -2187,6 +2264,7 @@ final class KeyboardViewController: UIInputViewController, UICollectionViewDataS
         let backspace = makePadIconKey(
             "delete.left",
             accessibilityLabel: "删除",
+            sound: .delete,
             action: #selector(finishBackspace(_:))
         )
         configureBackspaceGestures(for: backspace)
@@ -2240,10 +2318,10 @@ final class KeyboardViewController: UIInputViewController, UICollectionViewDataS
         row.heightAnchor.constraint(equalToConstant: Metrics.utilityKeyHeight).isActive = true
 
         let modeTitle = layoutMode == .letters ? "123" : "ABC"
-        configureTextButton(modeButton, title: modeTitle, accessibilityLabel: layoutMode == .letters ? "数字键盘" : "字母键盘")
+        configureTextButton(modeButton, title: modeTitle, accessibilityLabel: layoutMode == .letters ? "数字键盘" : "字母键盘", sound: .modifier)
         modeButton.addTarget(self, action: #selector(toggleLayoutMode), for: .touchUpInside)
         let space = makeSpaceKey()
-        let returnButton = makeIconKey("return", accessibilityLabel: "换行", action: #selector(insertNewline))
+        let returnButton = makeIconKey("return", accessibilityLabel: "换行", sound: .modifier, action: #selector(insertNewline))
 
         row.addArrangedSubview(modeButton)
         row.addArrangedSubview(space)
@@ -2262,12 +2340,12 @@ final class KeyboardViewController: UIInputViewController, UICollectionViewDataS
         row.heightAnchor.constraint(equalToConstant: Metrics.utilityKeyHeight).isActive = true
 
         let modeTitle = layoutMode == .letters ? "123" : "ABC"
-        configureTextButton(modeButton, title: modeTitle, accessibilityLabel: layoutMode == .letters ? "数字键盘" : "字母键盘")
+        configureTextButton(modeButton, title: modeTitle, accessibilityLabel: layoutMode == .letters ? "数字键盘" : "字母键盘", sound: .modifier)
         modeButton.addTarget(self, action: #selector(toggleLayoutMode), for: .touchUpInside)
         styleFunctionKey(modeButton)
 
         let inputModeButton = KeyboardButton(type: .system)
-        configureIconButton(inputModeButton, symbol: "globe", accessibilityLabel: "切换输入法")
+        configureIconButton(inputModeButton, symbol: "globe", accessibilityLabel: "切换输入法", sound: .modifier)
         styleFunctionKey(inputModeButton)
         inputModeButton.addTarget(
             self,
@@ -2302,7 +2380,7 @@ final class KeyboardViewController: UIInputViewController, UICollectionViewDataS
     }
 
     private func makeSpaceKey() -> UIButton {
-        let space = makeActionKey("", accessibilityLabel: "空格", action: #selector(space))
+        let space = makeActionKey("", accessibilityLabel: "空格", sound: .input, action: #selector(space))
         if let spaceKey = space as? KeyboardButton {
             spaceButton = spaceKey
             spaceTrackpadLabel.text = "‹  移动光标  ›"
@@ -2366,6 +2444,8 @@ final class KeyboardViewController: UIInputViewController, UICollectionViewDataS
         asciiButton.removeTarget(nil, action: nil, for: .allEvents)
         asciiButton.titleLabel?.font = .systemFont(ofSize: 14, weight: .regular)
         asciiButton.accessibilityLabel = "切换中英文"
+        asciiButton.keySound = .modifier
+        configureTouchFeedback(for: asciiButton)
         asciiButton.addTarget(self, action: #selector(toggleASCII), for: .touchUpInside)
         asciiButton.translatesAutoresizingMaskIntoConstraints = false
         space.addSubview(asciiButton)
@@ -2465,28 +2545,48 @@ final class KeyboardViewController: UIInputViewController, UICollectionViewDataS
         return button
     }
 
-    private func makeActionKey(_ title: String, accessibilityLabel: String, action: Selector) -> UIButton {
+    private func makeActionKey(
+        _ title: String,
+        accessibilityLabel: String,
+        sound: KeyboardKeySound = .input,
+        action: Selector
+    ) -> UIButton {
         let button = KeyboardButton(type: .system)
-        configureTextButton(button, title: title, accessibilityLabel: accessibilityLabel)
+        configureTextButton(button, title: title, accessibilityLabel: accessibilityLabel, sound: sound)
         button.addTarget(self, action: action, for: .touchUpInside)
         return button
     }
 
-    private func makeIconKey(_ symbol: String, accessibilityLabel: String, action: Selector) -> UIButton {
+    private func makeIconKey(
+        _ symbol: String,
+        accessibilityLabel: String,
+        sound: KeyboardKeySound = .input,
+        action: Selector
+    ) -> UIButton {
         let button = KeyboardButton(type: .system)
-        configureIconButton(button, symbol: symbol, accessibilityLabel: accessibilityLabel)
+        configureIconButton(button, symbol: symbol, accessibilityLabel: accessibilityLabel, sound: sound)
         button.addTarget(self, action: action, for: .touchUpInside)
         return button
     }
 
-    private func makePadTextKey(_ title: String, accessibilityLabel: String, action: Selector) -> UIButton {
-        let button = makeActionKey(title, accessibilityLabel: accessibilityLabel, action: action)
+    private func makePadTextKey(
+        _ title: String,
+        accessibilityLabel: String,
+        sound: KeyboardKeySound = .modifier,
+        action: Selector
+    ) -> UIButton {
+        let button = makeActionKey(title, accessibilityLabel: accessibilityLabel, sound: sound, action: action)
         styleFunctionKey(button)
         return button
     }
 
-    private func makePadIconKey(_ symbol: String, accessibilityLabel: String, action: Selector) -> UIButton {
-        let button = makeIconKey(symbol, accessibilityLabel: accessibilityLabel, action: action)
+    private func makePadIconKey(
+        _ symbol: String,
+        accessibilityLabel: String,
+        sound: KeyboardKeySound = .modifier,
+        action: Selector
+    ) -> UIButton {
+        let button = makeIconKey(symbol, accessibilityLabel: accessibilityLabel, sound: sound, action: action)
         styleFunctionKey(button)
         return button
     }
@@ -2495,21 +2595,33 @@ final class KeyboardViewController: UIInputViewController, UICollectionViewDataS
         makeActionKey(punctuation, accessibilityLabel: punctuation, action: #selector(insertPunctuationKey(_:)))
     }
 
-    private func configureTextButton(_ button: UIButton, title: String, accessibilityLabel: String) {
+    private func configureTextButton(
+        _ button: UIButton,
+        title: String,
+        accessibilityLabel: String,
+        sound: KeyboardKeySound = .input
+    ) {
         button.removeTarget(nil, action: nil, for: .allEvents)
         button.setTitle(title, for: .normal)
         button.setImage(nil, for: .normal)
         button.titleLabel?.font = .systemFont(ofSize: title.count > 2 ? 18 : 23, weight: .regular)
+        (button as? KeyboardButton)?.keySound = sound
         styleKey(button)
         configureTouchFeedback(for: button)
         button.accessibilityLabel = accessibilityLabel
     }
 
-    private func configureIconButton(_ button: UIButton, symbol: String, accessibilityLabel: String) {
+    private func configureIconButton(
+        _ button: UIButton,
+        symbol: String,
+        accessibilityLabel: String,
+        sound: KeyboardKeySound = .input
+    ) {
         button.removeTarget(nil, action: nil, for: .allEvents)
         let configuration = UIImage.SymbolConfiguration(pointSize: 21, weight: .regular)
         button.setTitle(nil, for: .normal)
         button.setImage(UIImage(systemName: symbol, withConfiguration: configuration), for: .normal)
+        (button as? KeyboardButton)?.keySound = sound
         styleKey(button)
         configureTouchFeedback(for: button)
         button.accessibilityLabel = accessibilityLabel
@@ -2971,6 +3083,10 @@ final class KeyboardViewController: UIInputViewController, UICollectionViewDataS
             MainActor.assumeIsolated {
                 guard let self else { return }
                 self.backspaceHandledOnTouchDown = true
+                let hasDeletableContent = self.hasActiveEngineComposition || self.textDocumentProxy.hasText
+                if hasDeletableContent {
+                    self.playKeySound(.delete)
+                }
                 self.deleteBackwardOnce()
             }
         }
@@ -2995,6 +3111,7 @@ final class KeyboardViewController: UIInputViewController, UICollectionViewDataS
         backspaceHandledOnTouchDown = true
         guard hasActiveEngineComposition else { return }
         clearComposingBuffer()
+        playKeySound(.delete)
         playMediumImpactFeedback()
     }
 
@@ -3111,11 +3228,11 @@ final class KeyboardViewController: UIInputViewController, UICollectionViewDataS
     }
 
     @objc private func keyTouchDown(_ sender: UIButton) {
-        _ = sender
-        playKeyFeedback()
+        let sound = (sender as? KeyboardButton)?.keySound ?? .input
+        playKeyFeedback(sound)
     }
 
-    private func playKeyFeedback() {
+    private func playKeyFeedback(_ sound: KeyboardKeySound = .input) {
 #if DEBUG
         let started = ProcessInfo.processInfo.systemUptime
         defer {
@@ -3125,10 +3242,21 @@ final class KeyboardViewController: UIInputViewController, UICollectionViewDataS
         #if CANDIDATE_UI_TEST
         testFeedbackCount += 1
         #endif
+        playKeySound(sound)
         let intensity = KeyboardPreferences.hapticIntensity
         guard intensity > 0 else { return }
         keyFeedbackGenerator?.impactOccurred(intensity: intensity)
         keyFeedbackGenerator?.prepare()
+    }
+
+    private func playKeySound(_ sound: KeyboardKeySound) {
+        #if CANDIDATE_UI_TEST
+        guard testKeySoundEnabled else { return }
+        testPlayedSounds.append(sound)
+        #else
+        guard KeyboardPreferences.keySoundEnabled else { return }
+        AudioServicesPlaySystemSound(sound.rawValue)
+        #endif
     }
 
     private func refresh() {
