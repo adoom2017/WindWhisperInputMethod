@@ -22,7 +22,17 @@ constexpr wchar_t kAppMemoryKeyPath[] =
 
 constexpr wchar_t kDeviceIdValue[] = L"DeviceId";
 constexpr wchar_t kSyncDirectoryValue[] = L"SyncDirectory";
+constexpr wchar_t kSchemaValue[] = L"Schema";
+constexpr wchar_t kFullWidthValue[] = L"CharacterFullWidth";
+constexpr wchar_t kAsciiPunctuationValue[] = L"AsciiPunctuation";
+constexpr wchar_t kPunctuationBracketValue[] = L"PunctuationBracket";
+constexpr wchar_t kPunctuationAngleValue[] = L"PunctuationAngle";
+constexpr wchar_t kPunctuationBackslashValue[] = L"PunctuationBackslash";
+constexpr wchar_t kPunctuationCaretValue[] = L"PunctuationCaret";
+constexpr wchar_t kPunctuationUnderscoreValue[] = L"PunctuationUnderscore";
+constexpr wchar_t kPunctuationYuanValue[] = L"PunctuationYuan";
 constexpr wchar_t kTraditionalValue[] = L"Traditional";
+constexpr wchar_t kCandidateLightThemeValue[] = L"CandidateLightTheme";
 constexpr wchar_t kRememberAppModeValue[] = L"RememberAppMode";
 constexpr wchar_t kAutoPairPunctuationValue[] = L"AutoPairPunctuation";
 constexpr wchar_t kChineseFontValue[] = L"CandidateChineseFont";
@@ -308,6 +318,85 @@ std::string DeviceId() {
     return generated;
 }
 
+std::string ConfiguredSchema() {
+    if (const auto stored = ReadString(kSettingsKeyPath, kSchemaValue)) {
+        const std::wstring trimmed = TrimWide(*stored);
+        if (trimmed == L"flypyPhonetic") return "flypyPhonetic";
+        if (trimmed == L"fullPinyin") return "fullPinyin";
+        if (trimmed == L"flypyShape") return "flypyShape";
+    }
+    return "flypyShape";
+}
+
+bool SetConfiguredSchema(std::string_view schema) {
+    if (schema != "flypyShape" && schema != "flypyPhonetic" &&
+        schema != "fullPinyin") {
+        return false;
+    }
+    return WriteString(kSettingsKeyPath, kSchemaValue, Utf8ToWideString(schema));
+}
+
+bool FullWidth() {
+    DWORD value = 0;
+    return ReadDword(kSettingsKeyPath, kFullWidthValue, &value) && value != 0;
+}
+
+bool SetFullWidth(bool value) {
+    return WriteDword(kSettingsKeyPath, kFullWidthValue, value ? 1u : 0u);
+}
+
+bool AsciiPunctuation() {
+    DWORD value = 0;
+    return ReadDword(kSettingsKeyPath, kAsciiPunctuationValue, &value) &&
+           value != 0;
+}
+
+bool SetAsciiPunctuation(bool value) {
+    return WriteDword(kSettingsKeyPath, kAsciiPunctuationValue,
+                      value ? 1u : 0u);
+}
+
+PunctuationSettings ReadPunctuationSettings() {
+    PunctuationSettings settings;
+    DWORD value = 0;
+    if (ReadDword(kSettingsKeyPath, kPunctuationBracketValue, &value)) {
+        settings.bracket = value != 0;
+    }
+    if (ReadDword(kSettingsKeyPath, kPunctuationAngleValue, &value)) {
+        settings.angle = value != 0;
+    }
+    if (ReadDword(kSettingsKeyPath, kPunctuationBackslashValue, &value)) {
+        settings.backslash = value != 0;
+    }
+    if (ReadDword(kSettingsKeyPath, kPunctuationCaretValue, &value)) {
+        settings.caret = value != 0;
+    }
+    if (ReadDword(kSettingsKeyPath, kPunctuationUnderscoreValue, &value)) {
+        settings.underscore = value != 0;
+    }
+    if (ReadDword(kSettingsKeyPath, kPunctuationYuanValue, &value)) {
+        settings.yuan = value != 0;
+    }
+    return settings;
+}
+
+bool WritePunctuationSettings(const PunctuationSettings &settings) {
+    bool ok = true;
+    ok = WriteDword(kSettingsKeyPath, kPunctuationBracketValue,
+                    settings.bracket ? 1u : 0u) && ok;
+    ok = WriteDword(kSettingsKeyPath, kPunctuationAngleValue,
+                    settings.angle ? 1u : 0u) && ok;
+    ok = WriteDword(kSettingsKeyPath, kPunctuationBackslashValue,
+                    settings.backslash ? 1u : 0u) && ok;
+    ok = WriteDword(kSettingsKeyPath, kPunctuationCaretValue,
+                    settings.caret ? 1u : 0u) && ok;
+    ok = WriteDword(kSettingsKeyPath, kPunctuationUnderscoreValue,
+                    settings.underscore ? 1u : 0u) && ok;
+    ok = WriteDword(kSettingsKeyPath, kPunctuationYuanValue,
+                    settings.yuan ? 1u : 0u) && ok;
+    return ok;
+}
+
 bool Traditional() {
     DWORD value = 0;
     return ReadDword(kSettingsKeyPath, kTraditionalValue, &value) && value != 0;
@@ -315,6 +404,17 @@ bool Traditional() {
 
 bool SetTraditional(bool value) {
     return WriteDword(kSettingsKeyPath, kTraditionalValue, value ? 1u : 0u);
+}
+
+bool CandidateLightTheme() {
+    DWORD value = 0;
+    return ReadDword(kSettingsKeyPath, kCandidateLightThemeValue, &value) &&
+           value != 0;
+}
+
+bool SetCandidateLightTheme(bool light) {
+    return WriteDword(kSettingsKeyPath, kCandidateLightThemeValue,
+                      light ? 1u : 0u);
 }
 
 bool RememberAppMode() {

@@ -84,118 +84,10 @@ final class FengYuSettingsMenuController: NSObject, NSMenuDelegate {
         status.isEnabled = false
         menu.addItem(status)
 
-        addSelectionGroup(
-            title: "输入方案",
-            values: FengYuSchema.allCases,
-            selected: settings.schema,
-            title: \.displayName,
-            action: schemaAction(for:)
-        )
-
-        menu.addItem(.separator())
-
-        let fullWidth = actionItem(
-            title: "全角字符",
-            action: #selector(WindWhisperInputController.fengYuToggleFullWidthCommand(_:)),
-            state: settings.usesFullWidth
-        )
-        menu.addItem(fullWidth)
-
-        menu.addItem(actionItem(
-            title: "英文标点",
-            action: #selector(WindWhisperInputController.fengYuToggleASCIIPunctuationCommand(_:)),
-            state: settings.usesASCIIPunctuation
-        ))
-
-        menu.addItem(actionItem(
-            title: "成对符号自动补全",
-            action: #selector(WindWhisperInputController.fengYuToggleAutoPairPunctuationCommand(_:)),
-            state: settings.autoPairPunctuation
-        ))
-
-        let punctuationHeading = NSMenuItem(title: "中文标点", action: nil, keyEquivalent: "")
-        punctuationHeading.isEnabled = false
-        menu.addItem(punctuationHeading)
-        for conversion in PunctuationConversion.allCases {
-            let item = actionItem(
-                title: conversion.displayName,
-                action: punctuationAction(for: conversion),
-                state: settings.punctuationConversions.contains(conversion)
-            )
-            item.indentationLevel = 1
-            menu.addItem(item)
-        }
-
-        let simplified = actionItem(
-            title: "简体中文",
-            action: #selector(WindWhisperInputController.fengYuToggleSimplifiedChineseCommand(_:)),
-            state: settings.usesSimplifiedChinese
-        )
-        menu.addItem(simplified)
-
         menu.addItem(.separator())
         menu.addItem(actionItem(
-            title: "按应用记忆上次中英状态",
-            action: #selector(WindWhisperInputController.fengYuToggleRememberAppInputModeCommand(_:)),
-            state: settings.rememberAppInputMode
-        ))
-        if let activeBundleID = appModeCoordinator.activeAppBundleIdentifier {
-            let appLabel = appModeCoordinator.activeAppDisplayName ?? activeBundleID
-            let activeRule = appModeCoordinator.effectiveRule(for: activeBundleID)
-            let appHeading = NSMenuItem(title: "当前应用：\(appLabel)", action: nil, keyEquivalent: "")
-            appHeading.isEnabled = false
-            menu.addItem(appHeading)
-
-            let chineseRuleItem = actionItem(
-                title: "当前应用默认中文",
-                action: #selector(WindWhisperInputController.fengYuSetCurrentAppChineseRuleCommand(_:)),
-                state: activeRule == .chinese
-            )
-            chineseRuleItem.indentationLevel = 1
-            menu.addItem(chineseRuleItem)
-
-            let englishRuleItem = actionItem(
-                title: "当前应用默认英文",
-                action: #selector(WindWhisperInputController.fengYuSetCurrentAppEnglishRuleCommand(_:)),
-                state: activeRule == .english
-            )
-            englishRuleItem.indentationLevel = 1
-            menu.addItem(englishRuleItem)
-
-            let clearRuleItem = actionItem(
-                title: "清除当前应用规则",
-                action: #selector(WindWhisperInputController.fengYuClearCurrentAppRuleCommand(_:))
-            )
-            clearRuleItem.indentationLevel = 1
-            menu.addItem(clearRuleItem)
-        }
-
-        menu.addItem(.separator())
-        addSelectionGroup(
-            title: "候选排列",
-            values: CandidateOrientation.allCases,
-            selected: settings.candidateOrientation,
-            title: \.displayName,
-            action: orientationAction(for:)
-        )
-
-        menu.addItem(.separator())
-        addSelectionGroup(
-            title: "候选主题",
-            values: CandidateColorScheme.allCases,
-            selected: settings.colorScheme,
-            title: \.displayName,
-            action: colorSchemeAction(for:)
-        )
-
-        menu.addItem(.separator())
-        menu.addItem(actionItem(
-            title: "外观与排版设置…",
-            action: #selector(WindWhisperInputController.fengYuOpenAppearancePreferencesCommand(_:))
-        ))
-        menu.addItem(actionItem(
-            title: "管理应用切换规则…",
-            action: #selector(WindWhisperInputController.fengYuOpenAppRulesPreferencesCommand(_:))
+            title: "偏好设置…",
+            action: #selector(WindWhisperInputController.fengYuOpenPreferencesCommand(_:))
         ))
         menu.addItem(actionItem(
             title: "管理自定义词组…",
@@ -229,107 +121,7 @@ final class FengYuSettingsMenuController: NSObject, NSMenuDelegate {
         return item
     }
 
-    private func addSelectionGroup<Value: Equatable>(
-        title: String,
-        values: [Value],
-        selected: Value,
-        title titleKeyPath: KeyPath<Value, String>,
-        action: (Value) -> Selector
-    ) {
-        let heading = NSMenuItem(title: title, action: nil, keyEquivalent: "")
-        heading.isEnabled = false
-        menu.addItem(heading)
-
-        for value in values {
-            let item = actionItem(title: value[keyPath: titleKeyPath], action: action(value))
-            item.indentationLevel = 1
-            item.state = value == selected ? .on : .off
-            menu.addItem(item)
-        }
-    }
-
-    private func schemaAction(for schema: FengYuSchema) -> Selector {
-        switch schema {
-        case .flypy: #selector(WindWhisperInputController.fengYuSelectFlypySchemaCommand(_:))
-        case .flypyPhonetic: #selector(WindWhisperInputController.fengYuSelectFlypyPhoneticSchemaCommand(_:))
-        case .fullPinyin: #selector(WindWhisperInputController.fengYuSelectFullPinyinSchemaCommand(_:))
-        }
-    }
-
-    private func punctuationAction(for conversion: PunctuationConversion) -> Selector {
-        switch conversion {
-        case .bracket: #selector(WindWhisperInputController.fengYuToggleBracketPunctuationCommand(_:))
-        case .angle: #selector(WindWhisperInputController.fengYuToggleAnglePunctuationCommand(_:))
-        case .backslash: #selector(WindWhisperInputController.fengYuToggleBackslashPunctuationCommand(_:))
-        case .caret: #selector(WindWhisperInputController.fengYuToggleCaretPunctuationCommand(_:))
-        case .underscore: #selector(WindWhisperInputController.fengYuToggleUnderscorePunctuationCommand(_:))
-        case .yuan: #selector(WindWhisperInputController.fengYuToggleYuanPunctuationCommand(_:))
-        }
-    }
-
-    private func orientationAction(for orientation: CandidateOrientation) -> Selector {
-        switch orientation {
-        case .horizontal: #selector(WindWhisperInputController.fengYuSelectHorizontalOrientationCommand(_:))
-        case .vertical: #selector(WindWhisperInputController.fengYuSelectVerticalOrientationCommand(_:))
-        }
-    }
-
-    private func colorSchemeAction(for colorScheme: CandidateColorScheme) -> Selector {
-        switch colorScheme {
-        case .system: #selector(WindWhisperInputController.fengYuSelectSystemColorSchemeCommand(_:))
-        case .light: #selector(WindWhisperInputController.fengYuSelectLightColorSchemeCommand(_:))
-        case .dark: #selector(WindWhisperInputController.fengYuSelectDarkColorSchemeCommand(_:))
-        }
-    }
-
-    func selectSchema(_ schema: FengYuSchema) {
-        store.update { $0.schema = schema }
-        rebuildMenu()
-    }
-
-    func toggleFullWidth() {
-        store.update { $0.usesFullWidth.toggle() }
-        rebuildMenu()
-    }
-
-    func toggleASCIIPunctuation() {
-        store.update { $0.usesASCIIPunctuation.toggle() }
-        rebuildMenu()
-    }
-
-    func toggleAutoPairPunctuation() {
-        store.update { $0.autoPairPunctuation.toggle() }
-        rebuildMenu()
-    }
-
-    func toggleRememberAppInputMode() {
-        store.update { $0.rememberAppInputMode.toggle() }
-        rebuildMenu()
-    }
-
-    func setCurrentAppRule(
-        _ action: AppInputModeRuleAction,
-        fallbackBundleIdentifier: String? = nil
-    ) {
-        let candidateBundleID = fallbackBundleIdentifier ?? appModeCoordinator.activeAppBundleIdentifier
-        guard let bundleID = candidateBundleID?.trimmingCharacters(in: .whitespacesAndNewlines),
-            !bundleID.isEmpty
-        else {
-            return
-        }
-        do {
-            try appModeCoordinator.setRule(action, for: bundleID)
-            rebuildMenu()
-        } catch {
-            showMessage(
-                title: "无法保存应用切换规则",
-                message: "请确认用户目录可写后重试。\n\n\(error.localizedDescription)",
-                style: .warning
-            )
-        }
-    }
-
-    func openPreferences(tab: FengYuPreferencesTab) {
+    func openPreferences(tab: FengYuPreferencesTab = .input) {
         DispatchQueue.main.async { [weak self] in
             self?.presentPreferencesWindow(tab: tab)
         }
@@ -357,30 +149,6 @@ final class FengYuSettingsMenuController: NSObject, NSMenuDelegate {
         NSApp.activate(ignoringOtherApps: true)
         controller.showWindow(nil)
         controller.window?.makeKeyAndOrderFront(nil)
-    }
-
-    func togglePunctuationConversion(_ conversion: PunctuationConversion) {
-        store.update {
-            if $0.punctuationConversions.remove(conversion) == nil {
-                $0.punctuationConversions.insert(conversion)
-            }
-        }
-        rebuildMenu()
-    }
-
-    func toggleSimplifiedChinese() {
-        store.update { $0.usesSimplifiedChinese.toggle() }
-        rebuildMenu()
-    }
-
-    func selectOrientation(_ orientation: CandidateOrientation) {
-        store.update { $0.candidateOrientation = orientation }
-        rebuildMenu()
-    }
-
-    func selectColorScheme(_ colorScheme: CandidateColorScheme) {
-        store.update { $0.colorScheme = colorScheme }
-        rebuildMenu()
     }
 
     private func applyCustomWords() {
@@ -515,7 +283,7 @@ final class FengYuSettingsMenuController: NSObject, NSMenuDelegate {
     func resetSettings() {
         let alert = NSAlert()
         alert.messageText = "恢复风语默认设置？"
-        alert.informativeText = "将恢复小鹤双拼、半角、简体、横排和跟随系统主题。用户词典与 .custom.yaml 文件不会被删除。"
+        alert.informativeText = "将恢复小鹤音形、半角、简体、横排和跟随系统主题。用户词典与自定义词组不会被删除。"
         alert.alertStyle = .warning
         alert.addButton(withTitle: "恢复默认")
         alert.addButton(withTitle: "取消")

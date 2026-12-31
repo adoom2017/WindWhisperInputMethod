@@ -459,30 +459,26 @@ enum M7SmokeTest {
         controller.menuNeedsUpdate(controller.menu)
         let titles = controller.menu.items.map(\.title)
         let commandItems = controller.menu.items.filter { $0.action != nil }
-        let schemaCommands = menuItems(
-            in: controller.menu,
-            titles: FengYuSchema.allCases.map(\.displayName)
-        )
-        let orientationCommands = menuItems(
-            in: controller.menu,
-            titles: CandidateOrientation.allCases.map(\.displayName)
-        )
-        let colorSchemeCommands = menuItems(
-            in: controller.menu,
-            titles: CandidateColorScheme.allCases.map(\.displayName)
-        )
-        let schemaSelectors = Set(schemaCommands.compactMap(\.action).map(NSStringFromSelector))
-        let orientationSelectors = Set(orientationCommands.compactMap(\.action).map(NSStringFromSelector))
-        let colorSchemeSelectors = Set(colorSchemeCommands.compactMap(\.action).map(NSStringFromSelector))
-        let groupHeadings = menuItems(
-            in: controller.menu,
-            titles: ["输入方案", "中文标点", "候选排列", "候选主题"]
-        )
-        let punctuationCommands = menuItems(
-            in: controller.menu,
-            titles: PunctuationConversion.allCases.map(\.displayName)
-        )
         let settings = store.snapshot
+        let statusTitle = "当前：\(settings.schema.displayName)"
+        let statusItem = controller.menu.items.first { $0.title == statusTitle }
+        let removedInlineTitles = [
+            "输入方案",
+            "全角字符",
+            "英文标点",
+            "成对符号自动补全",
+            "中文标点",
+            "简体中文",
+            "按应用记忆上次中英状态",
+            "当前应用默认中文",
+            "当前应用默认英文",
+            "清除当前应用规则",
+            "候选排列",
+            "候选主题",
+            "外观与排版设置…",
+            "管理应用切换规则…",
+            "刷新配置",
+        ]
         let unroutableCommands = commandItems.filter { item in
             guard let action = item.action else {
                 return true
@@ -490,50 +486,20 @@ enum M7SmokeTest {
             return item.target != nil || !WindWhisperInputController.instancesRespond(to: action)
         }
         guard
-            titles.contains("输入方案"),
-            titles.contains("全角字符"),
-            titles.contains("英文标点"),
-            titles.contains("成对符号自动补全"),
-            titles.contains("简体中文"),
-            titles.contains("按应用记忆上次中英状态"),
-            titles.contains("当前应用默认中文"),
-            titles.contains("当前应用默认英文"),
-            titles.contains("清除当前应用规则"),
-            titles.contains("候选排列"),
-            titles.contains("候选主题"),
-            titles.contains("外观与排版设置…"),
-            titles.contains("管理应用切换规则…"),
+            statusItem != nil,
+            statusItem?.isEnabled == false,
+            statusItem?.action == nil,
+            titles.contains("偏好设置…"),
             titles.contains("管理自定义词组…"),
-            !titles.contains("刷新配置"),
             titles.contains("打开用户目录"),
             titles.contains("查看脱敏诊断…"),
             titles.contains("恢复默认设置…"),
+            removedInlineTitles.allSatisfy({ !titles.contains($0) }),
             controller.menu.items.allSatisfy({ $0.submenu == nil }),
-            !commandItems.isEmpty,
+            commandItems.count == 5,
             commandItems.allSatisfy(\.isEnabled),
-            schemaCommands.count == FengYuSchema.allCases.count,
-            schemaSelectors.count == FengYuSchema.allCases.count,
-            orientationCommands.count == CandidateOrientation.allCases.count,
-            orientationSelectors.count == CandidateOrientation.allCases.count,
-            colorSchemeCommands.count == CandidateColorScheme.allCases.count,
-            colorSchemeSelectors.count == CandidateColorScheme.allCases.count,
-            groupHeadings.count == 4,
-            punctuationCommands.count == PunctuationConversion.allCases.count,
-            Set(punctuationCommands.compactMap(\.action).map(NSStringFromSelector)).count
-                == PunctuationConversion.allCases.count,
-            punctuationCommands.filter({ $0.state == .on }).count
-                == settings.punctuationConversions.count,
-            punctuationCommands.allSatisfy({ $0.indentationLevel == 1 }),
-            groupHeadings.allSatisfy({ !$0.isEnabled && $0.action == nil }),
-            schemaCommands.filter({ $0.state == .on }).map(\.title) == [settings.schema.displayName],
-            orientationCommands.filter({ $0.state == .on }).map(\.title)
-                == [settings.candidateOrientation.displayName],
-            colorSchemeCommands.filter({ $0.state == .on }).map(\.title)
-                == [settings.colorScheme.displayName],
-            schemaCommands.allSatisfy({ $0.indentationLevel == 1 }),
-            orientationCommands.allSatisfy({ $0.indentationLevel == 1 }),
-            colorSchemeCommands.allSatisfy({ $0.indentationLevel == 1 }),
-            unroutableCommands.isEmpty
+            unroutableCommands.isEmpty,
+            FengYuPreferencesTab.allCases == [.input, .appearance, .appRules, .sync]
         else {
             let details = unroutableCommands.map { item in
                 let action = item.action.map(NSStringFromSelector) ?? "nil"
@@ -548,11 +514,6 @@ enum M7SmokeTest {
         guard visibleText.contains("风语"), !visibleText.localizedCaseInsensitiveContains("input engine") else {
             throw InputEngineError.smokeAssertion("settings menu contains a legacy product name")
         }
-    }
-
-    @MainActor
-    private static func menuItems(in menu: NSMenu, titles: [String]) -> [NSMenuItem] {
-        menu.items.filter { titles.contains($0.title) }
     }
 
     private static func verifyDiagnostics(settings: FengYuSettingsSnapshot) throws {

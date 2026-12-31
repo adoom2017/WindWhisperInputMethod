@@ -12,9 +12,10 @@ enum class AppearanceSettingsResult {
     Saved = 1,
 };
 
-// Displays the modal Win32 settings dialog for candidate appearance (fonts,
-// layout, density, corner radius, padding), auto-pair punctuation, per-app
-// mode memory, and app-specific input mode rules (app_rules.tsv).
+// Displays the modal Win32 unified 4-tab settings dialog for input &
+// punctuation (schema, traditional, width, punctuation conversions, auto-pair),
+// candidate appearance (theme, layout, density, corner radius, padding, fonts),
+// per-app mode memory & rules (app_rules.tsv), and multi-device sync directory.
 AppearanceSettingsResult ShowAppearanceSettingsDialog(
     HWND owner, std::string_view current_process = {});
 

@@ -3,6 +3,7 @@ import SwiftUI
 import UniformTypeIdentifiers
 
 enum FengYuPreferencesTab: String, CaseIterable, Identifiable {
+    case input
     case appearance
     case appRules
     case sync
@@ -11,6 +12,7 @@ enum FengYuPreferencesTab: String, CaseIterable, Identifiable {
 
     var title: String {
         switch self {
+        case .input: "输入与标点"
         case .appearance: "外观与排版"
         case .appRules: "应用规则"
         case .sync: "数据同步"
@@ -69,7 +71,7 @@ private final class FengYuPreferencesModel: ObservableObject {
     var closeWindow: (() -> Void)?
 
     init(
-        initialTab: FengYuPreferencesTab = .appearance,
+        initialTab: FengYuPreferencesTab = .input,
         settingsStore: FengYuSettingsStore = .shared,
         appModeCoordinator: AppInputModeCoordinator = .shared
     ) {
@@ -169,6 +171,18 @@ private final class FengYuPreferencesModel: ObservableObject {
         settings = settingsStore.snapshot
     }
 
+    func resetInputDefaults() {
+        let defaults = FengYuSettingsSnapshot.defaults
+        updateSettings {
+            $0.schema = defaults.schema
+            $0.usesSimplifiedChinese = defaults.usesSimplifiedChinese
+            $0.usesFullWidth = defaults.usesFullWidth
+            $0.usesASCIIPunctuation = defaults.usesASCIIPunctuation
+            $0.autoPairPunctuation = defaults.autoPairPunctuation
+            $0.punctuationConversions = defaults.punctuationConversions
+        }
+    }
+
     func resetAppearanceDefaults() {
         let defaults = FengYuSettingsSnapshot.defaults
         updateSettings {
@@ -180,6 +194,82 @@ private final class FengYuPreferencesModel: ObservableObject {
             $0.chineseFontName = defaults.chineseFontName
             $0.englishFontName = defaults.englishFontName
         }
+    }
+
+    var activeAppBundleIdentifier: String? {
+        appModeCoordinator.activeAppBundleIdentifier
+    }
+
+    var activeAppDisplayName: String? {
+        appModeCoordinator.activeAppDisplayName
+    }
+
+    var activeAppEffectiveRule: AppInputMode? {
+        guard let bundleID = activeAppBundleIdentifier else { return nil }
+        return appModeCoordinator.effectiveRule(for: bundleID)
+    }
+
+    func applyCurrentAppRule(_ action: AppInputModeRuleAction) {
+        guard let bundleID = activeAppBundleIdentifier?
+            .trimmingCharacters(in: .whitespacesAndNewlines),
+            !bundleID.isEmpty
+        else {
+            return
+        }
+        if !hasUnsavedRuleChanges {
+            do {
+                try appModeCoordinator.setRule(action, for: bundleID)
+                let reloaded = appModeCoordinator.allEffectiveRules().map(AppRuleDraft.init(rule:))
+                rules = reloaded
+                savedRules = reloaded
+                ruleSelection.removeAll()
+                errorMessage = nil
+                switch action {
+                case .chinese:
+                    statusMessage = "已将当前应用设为默认中文。"
+                case .english:
+                    statusMessage = "已将当前应用设为默认英文。"
+                case .none:
+                    statusMessage = "已清除当前应用规则。"
+                }
+            } catch {
+                errorMessage = error.localizedDescription
+                statusMessage = nil
+            }
+            return
+        }
+
+        let key = AppInputModeRulesStore.normalizeBundleIdentifier(bundleID)
+        let existingIndex = rules.firstIndex {
+            AppInputModeRulesStore.normalizeBundleIdentifier($0.bundleIdentifier) == key
+        }
+        switch action {
+        case .chinese, .english:
+            let mode: AppInputMode = action == .chinese ? .chinese : .english
+            if let existingIndex {
+                rules[existingIndex].mode = mode
+                if rules[existingIndex].source == .builtIn {
+                    rules[existingIndex].source = .overridden
+                }
+                ruleSelection = [rules[existingIndex].id]
+            } else {
+                let draft = AppRuleDraft(
+                    displayName: AppInputModeRulesStore.resolvedAppDisplayName(for: bundleID),
+                    bundleIdentifier: bundleID,
+                    mode: mode,
+                    source: .user
+                )
+                rules.append(draft)
+                ruleSelection = [draft.id]
+            }
+        case .none:
+            if let existingIndex {
+                rules.remove(at: existingIndex)
+                ruleSelection.removeAll()
+            }
+        }
+        errorMessage = nil
+        statusMessage = "已更新当前应用规则，点击“保存应用规则”生效。"
     }
 
     func addEmptyRule() -> UUID {
@@ -486,13 +576,15 @@ private struct FengYuPreferencesView: View {
             }
             .pickerStyle(.segmented)
             .labelsHidden()
-            .frame(maxWidth: 360)
+            .frame(maxWidth: 460)
             .padding(.horizontal, 16)
             .padding(.vertical, 12)
 
             Divider()
 
             switch model.selectedTab {
+            case .input:
+                inputTab
             case .appearance:
                 appearanceTab
             case .appRules:
@@ -501,7 +593,132 @@ private struct FengYuPreferencesView: View {
                 syncTab
             }
         }
-        .frame(minWidth: 640, idealWidth: 700, minHeight: 480, idealHeight: 540)
+        .frame(minWidth: 640, idealWidth: 700, minHeight: 500, idealHeight: 560)
+    }
+
+    private var inputTab: some View {
+        VStack(spacing: 0) {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 16) {
+                    GroupBox("输入方案") {
+                        VStack(alignment: .leading, spacing: 12) {
+                            HStack {
+                                Text("输入方案")
+                                    .frame(width: 92, alignment: .trailing)
+                                Picker("", selection: schemaBinding) {
+                                    ForEach(FengYuSchema.allCases, id: \.self) { schema in
+                                        Text(schema.displayName).tag(schema)
+                                    }
+                                }
+                                .pickerStyle(.segmented)
+                                .labelsHidden()
+                                .frame(maxWidth: 320)
+                                Spacer()
+                            }
+
+                            HStack {
+                                Text("中文简繁")
+                                    .frame(width: 92, alignment: .trailing)
+                                Picker("", selection: simplifiedChineseBinding) {
+                                    Text("简体中文").tag(true)
+                                    Text("繁体中文").tag(false)
+                                }
+                                .pickerStyle(.segmented)
+                                .labelsHidden()
+                                .frame(maxWidth: 220)
+                                Spacer()
+                            }
+
+                            HStack {
+                                Text("字符宽度")
+                                    .frame(width: 92, alignment: .trailing)
+                                Picker("", selection: fullWidthBinding) {
+                                    Text("半角").tag(false)
+                                    Text("全角").tag(true)
+                                }
+                                .pickerStyle(.segmented)
+                                .labelsHidden()
+                                .frame(maxWidth: 220)
+                                Spacer()
+                            }
+                        }
+                        .padding(10)
+                    }
+
+                    GroupBox("标点与符号") {
+                        VStack(alignment: .leading, spacing: 12) {
+                            HStack {
+                                Text("标点模式")
+                                    .frame(width: 92, alignment: .trailing)
+                                Picker("", selection: asciiPunctuationBinding) {
+                                    Text("中文标点").tag(false)
+                                    Text("英文标点").tag(true)
+                                }
+                                .pickerStyle(.segmented)
+                                .labelsHidden()
+                                .frame(maxWidth: 220)
+                                Spacer()
+                            }
+
+                            VStack(alignment: .leading, spacing: 4) {
+                                Toggle("成对符号自动补全", isOn: autoPairBinding)
+                                Text("开启后，在中文模式下输入 \"、'、(、[、< 将自动成对输出“”、‘’、（）、【】、《》，并将光标移至符号中间。")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            }
+                            .padding(.leading, 100)
+
+                            Divider()
+
+                            VStack(alignment: .leading, spacing: 8) {
+                                Text("中文标点映射")
+                                    .font(.subheadline.weight(.medium))
+
+                                LazyVGrid(
+                                    columns: [
+                                        GridItem(.flexible(), alignment: .leading),
+                                        GridItem(.flexible(), alignment: .leading),
+                                    ],
+                                    alignment: .leading,
+                                    spacing: 8
+                                ) {
+                                    ForEach(PunctuationConversion.allCases, id: \.self) { conversion in
+                                        Toggle(
+                                            conversion.displayName,
+                                            isOn: punctuationBinding(for: conversion)
+                                        )
+                                    }
+                                }
+                                .disabled(model.settings.usesASCIIPunctuation)
+
+                                if model.settings.usesASCIIPunctuation {
+                                    Text("切换为“中文标点”后可自定义各项中文标点映射。")
+                                        .font(.caption)
+                                        .foregroundStyle(.secondary)
+                                }
+                            }
+                            .padding(.leading, 100)
+                        }
+                        .padding(10)
+                    }
+                }
+                .padding(16)
+            }
+
+            Divider()
+
+            HStack {
+                Button("恢复输入默认") {
+                    model.resetInputDefaults()
+                }
+                Spacer()
+                Button("完成") {
+                    model.closeWindow?()
+                }
+                .keyboardShortcut(.defaultAction)
+            }
+            .padding(12)
+        }
     }
 
     private var appearanceTab: some View {
@@ -642,17 +859,6 @@ private struct FengYuPreferencesView: View {
                         }
                         .padding(10)
                     }
-
-                    GroupBox("符号输入") {
-                        VStack(alignment: .leading, spacing: 6) {
-                            Toggle("成对符号自动补全", isOn: autoPairBinding)
-                            Text("开启后，在中文模式下输入 \"、'、(、[、< 将自动成对输出“”、‘’、（）、【】、《》，并将光标移至符号中间。")
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                        }
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(10)
-                    }
                 }
                 .padding(16)
             }
@@ -680,6 +886,34 @@ private struct FengYuPreferencesView: View {
                 Text("开启时，切换回某个应用会自动恢复上次在该应用中使用的中/英状态（首次访问按下方规则）；关闭时，每次切换均按下方规则应用。")
                     .font(.caption)
                     .foregroundStyle(.secondary)
+
+                if let activeBundleID = model.activeAppBundleIdentifier {
+                    let activeRule = model.activeAppEffectiveRule
+                    HStack(spacing: 8) {
+                        Text("当前应用：\(model.activeAppDisplayName ?? activeBundleID)")
+                            .font(.callout)
+                            .foregroundStyle(.secondary)
+                        Spacer()
+                        currentAppRuleButton(
+                            title: "默认中文",
+                            isActive: activeRule == .chinese
+                        ) {
+                            model.applyCurrentAppRule(.chinese)
+                        }
+                        currentAppRuleButton(
+                            title: "默认英文",
+                            isActive: activeRule == .english
+                        ) {
+                            model.applyCurrentAppRule(.english)
+                        }
+                        Button("清除规则") {
+                            model.applyCurrentAppRule(.none)
+                        }
+                        .buttonStyle(.bordered)
+                        .disabled(activeRule == nil)
+                    }
+                    .padding(.top, 4)
+                }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(.horizontal, 16)
@@ -881,6 +1115,64 @@ private struct FengYuPreferencesView: View {
         }
     }
 
+    @ViewBuilder
+    private func currentAppRuleButton(
+        title: String,
+        isActive: Bool,
+        action: @escaping () -> Void
+    ) -> some View {
+        if isActive {
+            Button(title, action: action)
+                .buttonStyle(.borderedProminent)
+        } else {
+            Button(title, action: action)
+                .buttonStyle(.bordered)
+        }
+    }
+
+    private var schemaBinding: Binding<FengYuSchema> {
+        Binding(
+            get: { model.settings.schema },
+            set: { value in model.updateSettings { $0.schema = value } }
+        )
+    }
+
+    private var simplifiedChineseBinding: Binding<Bool> {
+        Binding(
+            get: { model.settings.usesSimplifiedChinese },
+            set: { value in model.updateSettings { $0.usesSimplifiedChinese = value } }
+        )
+    }
+
+    private var fullWidthBinding: Binding<Bool> {
+        Binding(
+            get: { model.settings.usesFullWidth },
+            set: { value in model.updateSettings { $0.usesFullWidth = value } }
+        )
+    }
+
+    private var asciiPunctuationBinding: Binding<Bool> {
+        Binding(
+            get: { model.settings.usesASCIIPunctuation },
+            set: { value in model.updateSettings { $0.usesASCIIPunctuation = value } }
+        )
+    }
+
+    private func punctuationBinding(for conversion: PunctuationConversion) -> Binding<Bool> {
+        Binding(
+            get: { model.settings.punctuationConversions.contains(conversion) },
+            set: { enabled in
+                model.updateSettings {
+                    if enabled {
+                        $0.punctuationConversions.insert(conversion)
+                    } else {
+                        $0.punctuationConversions.remove(conversion)
+                    }
+                }
+            }
+        )
+    }
+
     private var orientationBinding: Binding<CandidateOrientation> {
         Binding(
             get: { model.settings.candidateOrientation },
@@ -951,7 +1243,7 @@ final class FengYuPreferencesWindowController: NSWindowController, NSWindowDeleg
     var onWindowClosed: (() -> Void)?
 
     init(
-        initialTab: FengYuPreferencesTab = .appearance,
+        initialTab: FengYuPreferencesTab = .input,
         settingsStore: FengYuSettingsStore = .shared,
         appModeCoordinator: AppInputModeCoordinator = .shared
     ) {
@@ -968,8 +1260,8 @@ final class FengYuPreferencesWindowController: NSWindowController, NSWindowDeleg
         let window = NSWindow(contentViewController: hostingController)
         window.title = "风语偏好设置"
         window.styleMask = [.titled, .closable, .resizable]
-        window.setContentSize(NSSize(width: 700, height: 540))
-        window.contentMinSize = NSSize(width: 640, height: 480)
+        window.setContentSize(NSSize(width: 700, height: 560))
+        window.contentMinSize = NSSize(width: 640, height: 500)
         window.isReleasedWhenClosed = false
         window.center()
 

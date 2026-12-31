@@ -31,8 +31,32 @@ std::string WideToUtf8String(std::wstring_view wide);
 // General settings persisted in HKCU\Software\WindWhisper\InputMethod.
 std::string DeviceId();
 
+std::string ConfiguredSchema();
+bool SetConfiguredSchema(std::string_view schema);
+
+bool FullWidth();
+bool SetFullWidth(bool value);
+
+bool AsciiPunctuation();
+bool SetAsciiPunctuation(bool value);
+
+struct PunctuationSettings {
+    bool bracket = true;
+    bool angle = true;
+    bool backslash = true;
+    bool caret = true;
+    bool underscore = true;
+    bool yuan = false;
+};
+
+PunctuationSettings ReadPunctuationSettings();
+bool WritePunctuationSettings(const PunctuationSettings &settings);
+
 bool Traditional();
 bool SetTraditional(bool value);
+
+bool CandidateLightTheme();
+bool SetCandidateLightTheme(bool light);
 
 bool RememberAppMode();
 bool SetRememberAppMode(bool value);

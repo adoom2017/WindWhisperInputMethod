@@ -50,17 +50,7 @@ private:
     bool MapKey(ITfContext*, WPARAM, uint32_t*, uint32_t*) const;
     HRESULT ToggleInputMode(ITfContext*);
     HRESULT ToggleInputModeFromLanguageBar();
-    HRESULT SetFullWidthFromLanguageBar(bool);
-    HRESULT SetAsciiPunctuationFromLanguageBar(bool);
-    HRESULT TogglePunctuationFromLanguageBar(UINT command);
-    HRESULT ToggleAutoPairFromLanguageBar();
     void NoteHostKey(ITfContext*, WPARAM);
-    HRESULT SetTraditionalFromLanguageBar(bool);
-    HRESULT SetCandidateThemeFromLanguageBar(bool light);
-    HRESULT SetCandidateLayoutFromLanguageBar(fengyu::CandidateLayoutDirection layout);
-    HRESULT SetCandidateDensityFromLanguageBar(fengyu::CandidateDensity density);
-    HRESULT ToggleRememberAppModeFromLanguageBar();
-    HRESULT SetCurrentAppRuleFromLanguageBar(std::optional<fengyu::AppInputMode> mode);
     HRESULT OpenAppearanceSettingsFromLanguageBar();
     HRESULT ManageCustomPhrasesFromLanguageBar();
     void SelectCandidateFromWindow(size_t index);

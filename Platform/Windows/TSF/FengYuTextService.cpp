@@ -34,123 +34,18 @@ namespace {
 volatile LONG g_object_count = 0;
 volatile LONG g_server_lock_count = 0;
 
-constexpr wchar_t kSettingsPath[] = L"Software\\WindWhisper\\InputMethod";
-constexpr wchar_t kSchemaValue[] = L"Schema";
-// "FullWidth" used to follow the Chinese/English mode toggle; width is now an
-// independent setting that defaults to half-width, so it uses a fresh value.
-constexpr wchar_t kFullWidthValue[] = L"CharacterFullWidth";
-constexpr wchar_t kAsciiPunctuationValue[] = L"AsciiPunctuation";
-
-// Per-key Chinese punctuation: menu id, registry value, engine option and
-// the FyPunctuationOptions field it mirrors.
-struct PunctuationToggle {
-    UINT command;
-    const wchar_t *value;
+struct PunctuationOptionField {
     const char *option;
-    const wchar_t *label;
     bool FyPunctuationOptions::*field;
 };
-constexpr PunctuationToggle kPunctuationToggles[] = {
-    {152, L"PunctuationBracket", "punct_bracket", L"[ ] 输出【】",
-     &FyPunctuationOptions::bracket},
-    {153, L"PunctuationAngle", "punct_angle", L"< > 输出《》",
-     &FyPunctuationOptions::angle},
-    {154, L"PunctuationBackslash", "punct_backslash", L"\\ 输出、",
-     &FyPunctuationOptions::backslash},
-    {155, L"PunctuationCaret", "punct_caret", L"^ 输出……",
-     &FyPunctuationOptions::caret},
-    {156, L"PunctuationUnderscore", "punct_underscore", L"_ 输出——",
-     &FyPunctuationOptions::underscore},
-    {157, L"PunctuationYuan", "punct_yuan", L"$ 输出￥",
-     &FyPunctuationOptions::yuan},
+constexpr PunctuationOptionField kPunctuationOptionFields[] = {
+    {"punct_bracket", &FyPunctuationOptions::bracket},
+    {"punct_angle", &FyPunctuationOptions::angle},
+    {"punct_backslash", &FyPunctuationOptions::backslash},
+    {"punct_caret", &FyPunctuationOptions::caret},
+    {"punct_underscore", &FyPunctuationOptions::underscore},
+    {"punct_yuan", &FyPunctuationOptions::yuan},
 };
-
-const PunctuationToggle *FindPunctuationToggle(UINT command) {
-    for (const auto &toggle : kPunctuationToggles) {
-        if (toggle.command == command) return &toggle;
-    }
-    return nullptr;
-}
-constexpr wchar_t kTraditionalValue[] = L"Traditional";
-constexpr wchar_t kCandidateLightThemeValue[] = L"CandidateLightTheme";
-constexpr wchar_t kFlypyShapeDisplayName[] = L"小鹤音形";
-
-bool ReadConfiguredBool(const wchar_t *name, bool fallback) {
-    HKEY key = nullptr;
-    if (RegOpenKeyExW(HKEY_CURRENT_USER, kSettingsPath, 0, KEY_READ, &key) !=
-        ERROR_SUCCESS) {
-        return fallback;
-    }
-    DWORD value = fallback ? 1 : 0;
-    DWORD type = 0;
-    DWORD bytes = sizeof(value);
-    const LONG result = RegQueryValueExW(
-        key, name, nullptr, &type, reinterpret_cast<BYTE *>(&value), &bytes);
-    RegCloseKey(key);
-    return result == ERROR_SUCCESS && type == REG_DWORD ? value != 0 : fallback;
-}
-
-bool WriteConfiguredBool(const wchar_t *name, bool value) {
-    HKEY key = nullptr;
-    if (RegCreateKeyExW(HKEY_CURRENT_USER, kSettingsPath, 0, nullptr, 0,
-                        KEY_WRITE, nullptr, &key, nullptr) != ERROR_SUCCESS) {
-        return false;
-    }
-    const DWORD stored = value ? 1 : 0;
-    const LONG result = RegSetValueExW(
-        key, name, 0, REG_DWORD, reinterpret_cast<const BYTE *>(&stored),
-        sizeof(stored));
-    RegCloseKey(key);
-    return result == ERROR_SUCCESS;
-}
-
-std::string ReadConfiguredSchema() {
-    HKEY key = nullptr;
-    if (RegOpenKeyExW(HKEY_CURRENT_USER, kSettingsPath, 0, KEY_READ, &key) !=
-        ERROR_SUCCESS) {
-        return "flypyShape";
-    }
-    wchar_t value[64]{};
-    DWORD type = 0;
-    DWORD bytes = sizeof(value);
-    const LONG result = RegQueryValueExW(
-        key, kSchemaValue, nullptr, &type, reinterpret_cast<BYTE *>(value),
-        &bytes);
-    RegCloseKey(key);
-    if (result != ERROR_SUCCESS || type != REG_SZ || value[0] == L'\0') {
-        return "flypyShape";
-    }
-    if (wcscmp(value, L"flypyPhonetic") == 0) return "flypyPhonetic";
-    if (wcscmp(value, L"fullPinyin") == 0) return "fullPinyin";
-    if (wcscmp(value, L"flypyShape") == 0) return "flypyShape";
-    return "flypyShape";
-}
-
-bool WriteConfiguredSchema(const char *schema) {
-    if (!schema || (std::strcmp(schema, "flypyShape") != 0 &&
-                    std::strcmp(schema, "flypyPhonetic") != 0 &&
-                    std::strcmp(schema, "fullPinyin") != 0)) {
-        return false;
-    }
-    const int length = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS,
-                                           schema, -1, nullptr, 0);
-    if (length <= 0) return false;
-    std::wstring wide(static_cast<size_t>(length), L'\0');
-    if (MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, schema, -1,
-                            wide.data(), length) != length) {
-        return false;
-    }
-    HKEY key = nullptr;
-    if (RegCreateKeyExW(HKEY_CURRENT_USER, kSettingsPath, 0, nullptr, 0,
-                        KEY_WRITE, nullptr, &key, nullptr) != ERROR_SUCCESS) {
-        return false;
-    }
-    const LONG result = RegSetValueExW(
-        key, kSchemaValue, 0, REG_SZ, reinterpret_cast<const BYTE *>(wide.c_str()),
-        static_cast<DWORD>(wide.size() * sizeof(wchar_t)));
-    RegCloseKey(key);
-    return result == ERROR_SUCCESS;
-}
 
 HICON CreateInputModeIcon(bool ascii_mode) {
     const int width = (std::max)(16, GetSystemMetrics(SM_CXSMICON));
@@ -431,7 +326,7 @@ private:
 class FengYuTextServiceState {
 public:
     FengYuTextServiceState() {
-        schema_ = ReadConfiguredSchema();
+        schema_ = fengyu::ConfiguredSchema();
         device_id_ = fengyu::DeviceId();
         BeginEngineLoad();
         RestartUserDataWatcher();
@@ -516,7 +411,15 @@ public:
         }
     }
 
-    void ReloadSchema() { schema_ = ReadConfiguredSchema(); }
+    void ReloadSchema() {
+        schema_ = fengyu::ConfiguredSchema();
+        for (const auto &entry : sessions_) {
+            if (entry.second && entry.second->session) {
+                fy_session_select_schema(entry.second->session, schema_.c_str(),
+                                         schema_.size());
+            }
+        }
+    }
     const char *schema() const { return schema_.c_str(); }
     void SetCandidateTheme(bool light) {
         candidate_window_.SetTheme(light ? CandidateWindowTheme::Light
@@ -546,9 +449,9 @@ public:
                               punctuation_.chinese ? 0 : 1);
         fy_session_set_option(session, "auto_pair_punct", 15,
                               auto_pair_punct_ ? 1 : 0);
-        for (const auto &toggle : kPunctuationToggles) {
-            fy_session_set_option(session, toggle.option, strlen(toggle.option),
-                                  punctuation_.*toggle.field ? 1 : 0);
+        for (const auto &item : kPunctuationOptionFields) {
+            fy_session_set_option(session, item.option, strlen(item.option),
+                                  punctuation_.*item.field ? 1 : 0);
         }
         fy_session_set_option(session, "traditional", 11, traditional_ ? 1 : 0);
     }
@@ -719,119 +622,15 @@ public:
     }
 
     HRESULT STDMETHODCALLTYPE Show(HWND parent, LANGID, REFGUID) override {
-        int selected = 0;
-        if (!ShowSelectionWindow(parent, &selected)) return S_FALSE;
-        const char *schema = selected == 100 ? "flypyShape"
-                               : selected == 101 ? "flypyPhonetic"
-                                                 : selected == 102 ? "fullPinyin" : nullptr;
-        if (!schema) return S_FALSE;
-        const bool saved = WriteConfiguredSchema(schema);
-        DebugLog(selected == 100 ? "schema-config-flypy-shape"
-                 : selected == 101 ? "schema-config-flypy-phonetic"
-                                    : "schema-config-full-pinyin",
-                 saved ? S_OK : E_FAIL);
-        return saved ? S_OK : E_FAIL;
+        const auto result = fengyu::ShowAppearanceSettingsDialog(
+            parent, fengyu::CurrentProcessExecutableName());
+        DebugLog("configure-show-settings-dialog",
+                 result == fengyu::AppearanceSettingsResult::Saved ? S_OK : S_FALSE);
+        return result == fengyu::AppearanceSettingsResult::Saved ? S_OK
+                                                                 : S_FALSE;
     }
 
 private:
-    struct WindowState {
-        int selected = 100;
-        bool done = false;
-        bool accepted = false;
-    };
-
-    static LRESULT CALLBACK WindowProc(HWND window, UINT message,
-                                       WPARAM wparam, LPARAM lparam) {
-        auto *state = reinterpret_cast<WindowState *>(
-            GetWindowLongPtrW(window, GWLP_USERDATA));
-        if (message == WM_NCCREATE) {
-            const auto *create = reinterpret_cast<const CREATESTRUCTW *>(lparam);
-            state = reinterpret_cast<WindowState *>(create->lpCreateParams);
-            SetWindowLongPtrW(window, GWLP_USERDATA,
-                              reinterpret_cast<LONG_PTR>(state));
-        }
-        if (message == WM_COMMAND && state) {
-            const int id = LOWORD(wparam);
-            if (id == 100 || id == 101 || id == 102) {
-                state->selected = id;
-                for (const int option : {100, 101, 102}) {
-                    const HWND button = GetDlgItem(window, option);
-                    SendMessageW(button, BM_SETCHECK,
-                                 option == id ? BST_CHECKED : BST_UNCHECKED, 0);
-                }
-            } else if (id == IDOK) {
-                state->accepted = true;
-                state->done = true;
-                DestroyWindow(window);
-            } else if (id == IDCANCEL) {
-                state->done = true;
-                DestroyWindow(window);
-            }
-        } else if (message == WM_CLOSE && state) {
-            state->done = true;
-            DestroyWindow(window);
-        }
-        return DefWindowProcW(window, message, wparam, lparam);
-    }
-
-    static bool ShowSelectionWindow(HWND parent, int *selected) {
-        if (!selected) return false;
-        static const wchar_t kClassName[] = L"WindWhisperConfigureWindow";
-        static ATOM atom = 0;
-        if (!atom) {
-            WNDCLASSW klass{};
-            klass.lpfnWndProc = WindowProc;
-            klass.hInstance = GetModuleHandleW(nullptr);
-            klass.hCursor = LoadCursorW(nullptr, MAKEINTRESOURCEW(IDC_ARROW));
-            klass.hbrBackground = reinterpret_cast<HBRUSH>(COLOR_WINDOW + 1);
-            klass.lpszClassName = kClassName;
-            atom = RegisterClassW(&klass);
-            if (!atom && GetLastError() != ERROR_CLASS_ALREADY_EXISTS) return false;
-        }
-        WindowState state;
-        const HWND window = CreateWindowExW(
-            WS_EX_DLGMODALFRAME, kClassName, L"风语输入法设置",
-            WS_CAPTION | WS_SYSMENU, CW_USEDEFAULT, CW_USEDEFAULT, 420, 250,
-            parent, nullptr, GetModuleHandleW(nullptr), &state);
-        if (!window) return false;
-        CreateWindowW(L"STATIC", L"选择输入方案（保存后切换到其他应用即可生效）：",
-                      WS_CHILD | WS_VISIBLE, 20, 18, 370, 24, window, nullptr,
-                      GetModuleHandleW(nullptr), nullptr);
-        for (const auto &option : {
-                 std::pair<int, const wchar_t *>{100, kFlypyShapeDisplayName},
-                 std::pair<int, const wchar_t *>{101, L"小鹤双拼"},
-                 std::pair<int, const wchar_t *>{102, L"全拼"}}) {
-            const HWND button = CreateWindowW(
-                L"BUTTON", option.second,
-                WS_CHILD | WS_VISIBLE | BS_AUTORADIOBUTTON |
-                    (option.first == 100 ? WS_GROUP : 0),
-                32, 50 + (option.first - 100) * 32, 300, 26, window,
-                reinterpret_cast<HMENU>(static_cast<INT_PTR>(option.first)),
-                GetModuleHandleW(nullptr), nullptr);
-            SendMessageW(button, BM_SETCHECK,
-                         option.first == state.selected ? BST_CHECKED : BST_UNCHECKED, 0);
-        }
-        CreateWindowW(L"BUTTON", L"确定", WS_CHILD | WS_VISIBLE | BS_DEFPUSHBUTTON,
-                      220, 170, 80, 28, window,
-                      reinterpret_cast<HMENU>(static_cast<INT_PTR>(IDOK)),
-                      GetModuleHandleW(nullptr), nullptr);
-        CreateWindowW(L"BUTTON", L"取消", WS_CHILD | WS_VISIBLE,
-                      310, 170, 80, 28, window,
-                      reinterpret_cast<HMENU>(static_cast<INT_PTR>(IDCANCEL)),
-                      GetModuleHandleW(nullptr), nullptr);
-        if (parent) EnableWindow(parent, FALSE);
-        ShowWindow(window, SW_SHOW);
-        UpdateWindow(window);
-        MSG message{};
-        while (!state.done && GetMessageW(&message, nullptr, 0, 0) > 0) {
-            TranslateMessage(&message);
-            DispatchMessageW(&message);
-        }
-        if (parent) EnableWindow(parent, TRUE);
-        if (state.accepted) *selected = state.selected;
-        return state.accepted;
-    }
-
     LONG refs_ = 1;
 };
 
@@ -920,224 +719,27 @@ public:
         if (service_) service_->ReloadAppRulesIfChanged();
 
         HMENU menu = CreatePopupMenu();
-        HMENU schemes = CreatePopupMenu();
-        HMENU widths = CreatePopupMenu();
-        HMENU punctuation = CreatePopupMenu();
-        HMENU scripts = CreatePopupMenu();
-        HMENU candidate_menu = CreatePopupMenu();
-        HMENU app_mode_menu = CreatePopupMenu();
-        if (!menu || !schemes || !widths || !punctuation || !scripts ||
-            !candidate_menu || !app_mode_menu) {
-            if (app_mode_menu) DestroyMenu(app_mode_menu);
-            if (candidate_menu) DestroyMenu(candidate_menu);
-            if (scripts) DestroyMenu(scripts);
-            if (punctuation) DestroyMenu(punctuation);
-            if (widths) DestroyMenu(widths);
-            if (schemes) DestroyMenu(schemes);
-            if (menu) DestroyMenu(menu);
-            return E_OUTOFMEMORY;
-        }
-        AppendMenuW(menu, MF_STRING | MF_DISABLED,
-                    0, IsAsciiMode() ? L"当前：英文模式" : L"当前：中文模式");
+        if (!menu) return E_OUTOFMEMORY;
+
+        const std::string schema = fengyu::ConfiguredSchema();
+        const wchar_t *schema_name =
+            schema == "flypyPhonetic"
+                ? L"小鹤双拼"
+                : (schema == "fullPinyin" ? L"风语全拼" : L"小鹤音形");
+        const std::wstring status_text =
+            std::wstring(IsAsciiMode() ? L"当前：英文模式（"
+                                       : L"当前：中文模式（") +
+            schema_name + L"）";
+        AppendMenuW(menu, MF_STRING | MF_DISABLED, 0, status_text.c_str());
         AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
-        const std::string schema = ReadConfiguredSchema();
-        AppendMenuW(schemes, MF_STRING |
-                                 (schema == "flypyShape" ? MF_CHECKED : 0),
-                    100, kFlypyShapeDisplayName);
-        AppendMenuW(schemes, MF_STRING |
-                                 (schema == "flypyPhonetic" ? MF_CHECKED : 0),
-                    101, L"小鹤双拼");
-        AppendMenuW(schemes, MF_STRING |
-                                 (schema == "fullPinyin" ? MF_CHECKED : 0),
-                    102, L"全拼");
-        AppendMenuW(menu, MF_POPUP, reinterpret_cast<UINT_PTR>(schemes),
-                    L"输入方案");
-        const bool full_width = service_ && service_->full_width_;
-        AppendMenuW(widths, MF_STRING | (full_width ? MF_CHECKED : 0),
-                    110, L"全角");
-        AppendMenuW(widths, MF_STRING | (!full_width ? MF_CHECKED : 0),
-                    111, L"半角");
-        AppendMenuW(menu, MF_POPUP, reinterpret_cast<UINT_PTR>(widths),
-                    L"字符宽度");
-        const FyPunctuationOptions options =
-            service_ ? service_->punctuation_ : FyPunctuationOptions{};
-        const bool auto_pair = service_ && service_->auto_pair_punct_;
-        AppendMenuW(punctuation, MF_STRING | (options.chinese ? MF_CHECKED : 0),
-                    150, L"中文标点");
-        AppendMenuW(punctuation, MF_STRING | (!options.chinese ? MF_CHECKED : 0),
-                    151, L"英文标点");
-        AppendMenuW(punctuation, MF_SEPARATOR, 0, nullptr);
-        for (const auto &toggle : kPunctuationToggles) {
-            AppendMenuW(punctuation,
-                        MF_STRING | (options.*toggle.field ? MF_CHECKED : 0) |
-                            (options.chinese ? 0 : MF_GRAYED),
-                        toggle.command, toggle.label);
-        }
-        AppendMenuW(punctuation, MF_SEPARATOR, 0, nullptr);
-        AppendMenuW(punctuation,
-                    MF_STRING | (auto_pair ? MF_CHECKED : 0) |
-                        (options.chinese ? 0 : MF_GRAYED),
-                    158, L"成对符号自动补全");
-        AppendMenuW(menu, MF_POPUP, reinterpret_cast<UINT_PTR>(punctuation),
-                    L"标点");
-        const bool traditional = service_ && service_->traditional_;
-        AppendMenuW(scripts, MF_STRING | (!traditional ? MF_CHECKED : 0),
-                    120, L"简体中文");
-        AppendMenuW(scripts, MF_STRING | (traditional ? MF_CHECKED : 0),
-                    121, L"繁体中文");
-        AppendMenuW(menu, MF_POPUP, reinterpret_cast<UINT_PTR>(scripts),
-                    L"繁简切换");
-
-        const bool light_theme = service_ && service_->light_candidate_theme_;
-        const fengyu::CandidateAppearance appearance =
-            service_ ? service_->appearance_ : fengyu::CandidateAppearance{};
-        AppendMenuW(candidate_menu, MF_STRING | (!light_theme ? MF_CHECKED : 0),
-                    130, L"深色");
-        AppendMenuW(candidate_menu, MF_STRING | (light_theme ? MF_CHECKED : 0),
-                    131, L"浅色");
-        AppendMenuW(candidate_menu, MF_SEPARATOR, 0, nullptr);
-        AppendMenuW(candidate_menu,
-                    MF_STRING |
-                        (appearance.layout == fengyu::CandidateLayoutDirection::Horizontal
-                             ? MF_CHECKED
-                             : 0),
-                    132, L"横排候选");
-        AppendMenuW(candidate_menu,
-                    MF_STRING |
-                        (appearance.layout == fengyu::CandidateLayoutDirection::Vertical
-                             ? MF_CHECKED
-                             : 0),
-                    133, L"竖排候选");
-        AppendMenuW(candidate_menu, MF_SEPARATOR, 0, nullptr);
-        AppendMenuW(candidate_menu,
-                    MF_STRING |
-                        (appearance.density == fengyu::CandidateDensity::Compact
-                             ? MF_CHECKED
-                             : 0),
-                    134, L"紧凑布局");
-        AppendMenuW(candidate_menu,
-                    MF_STRING |
-                        (appearance.density == fengyu::CandidateDensity::Standard
-                             ? MF_CHECKED
-                             : 0),
-                    135, L"标准布局");
-        AppendMenuW(candidate_menu,
-                    MF_STRING |
-                        (appearance.density == fengyu::CandidateDensity::Relaxed
-                             ? MF_CHECKED
-                             : 0),
-                    136, L"宽松布局");
-        AppendMenuW(candidate_menu, MF_SEPARATOR, 0, nullptr);
-        AppendMenuW(candidate_menu, MF_STRING, 141, L"外观与字体设置...");
-        AppendMenuW(menu, MF_POPUP, reinterpret_cast<UINT_PTR>(candidate_menu),
-                    L"候选框");
-
-        const bool remember_app = service_ && service_->remember_app_mode_;
-        const std::string proc = service_ ? service_->current_process_ : std::string{};
-        const std::optional<fengyu::AppInputMode> user_rule =
-            service_ ? fengyu::FindUserAppModeRule(service_->app_rules_, proc)
-                     : std::nullopt;
-        if (!proc.empty()) {
-            const std::wstring header =
-                L"当前应用：" + fengyu::Utf8ToWideString(proc);
-            AppendMenuW(app_mode_menu, MF_STRING | MF_DISABLED, 0,
-                        header.c_str());
-            AppendMenuW(app_mode_menu, MF_SEPARATOR, 0, nullptr);
-        }
-        AppendMenuW(app_mode_menu, MF_STRING | (remember_app ? MF_CHECKED : 0),
-                    160, L"按应用记忆上次中英状态");
-        AppendMenuW(app_mode_menu, MF_SEPARATOR, 0, nullptr);
-        const UINT proc_disabled = proc.empty() ? MF_GRAYED : 0;
-        AppendMenuW(
-            app_mode_menu,
-            MF_STRING | proc_disabled |
-                (user_rule && *user_rule == fengyu::AppInputMode::Ascii
-                     ? MF_CHECKED
-                     : 0),
-            161, L"当前应用默认英文");
-        AppendMenuW(
-            app_mode_menu,
-            MF_STRING | proc_disabled |
-                (user_rule && *user_rule == fengyu::AppInputMode::Chinese
-                     ? MF_CHECKED
-                     : 0),
-            162, L"当前应用默认中文");
-        AppendMenuW(
-            app_mode_menu,
-            MF_STRING | (user_rule.has_value() ? 0 : MF_GRAYED),
-            163, L"清除当前应用规则");
-        AppendMenuW(app_mode_menu, MF_SEPARATOR, 0, nullptr);
-        AppendMenuW(app_mode_menu, MF_STRING, 164, L"管理应用规则...");
-        AppendMenuW(menu, MF_POPUP, reinterpret_cast<UINT_PTR>(app_mode_menu),
-                    L"应用模式");
-
-        AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
-        AppendMenuW(menu, MF_STRING, 141, L"外观与应用设置...");
+        AppendMenuW(menu, MF_STRING, 141, L"风语设置...");
         AppendMenuW(menu, MF_STRING, 140, L"管理自定义词组...");
         if (point.x == 0 && point.y == 0) GetCursorPos(&point);
         const UINT command = TrackPopupMenu(
             menu, TPM_RETURNCMD | TPM_RIGHTBUTTON | TPM_NONOTIFY,
             point.x, point.y, 0, GetForegroundWindow(), nullptr);
         HRESULT result = S_OK;
-        if (command >= 100 && command <= 102) {
-            result = OnMenuSelect(command);
-        } else if (command == 110 || command == 111) {
-            result = service_
-                         ? service_->SetFullWidthFromLanguageBar(command == 110)
-                         : E_FAIL;
-        } else if (command == 150 || command == 151) {
-            result = service_
-                         ? service_->SetAsciiPunctuationFromLanguageBar(command == 151)
-                         : E_FAIL;
-        } else if (FindPunctuationToggle(command)) {
-            result = service_
-                         ? service_->TogglePunctuationFromLanguageBar(command)
-                         : E_FAIL;
-        } else if (command == 158) {
-            result = service_ ? service_->ToggleAutoPairFromLanguageBar() : E_FAIL;
-        } else if (command == 120 || command == 121) {
-            result = service_
-                         ? service_->SetTraditionalFromLanguageBar(command == 121)
-                         : E_FAIL;
-        } else if (command == 130 || command == 131) {
-            result = service_
-                         ? service_->SetCandidateThemeFromLanguageBar(command == 131)
-                         : E_FAIL;
-        } else if (command == 132 || command == 133) {
-            result = service_
-                         ? service_->SetCandidateLayoutFromLanguageBar(
-                               command == 133
-                                   ? fengyu::CandidateLayoutDirection::Vertical
-                                   : fengyu::CandidateLayoutDirection::Horizontal)
-                         : E_FAIL;
-        } else if (command >= 134 && command <= 136) {
-            const auto density =
-                command == 134
-                    ? fengyu::CandidateDensity::Compact
-                    : (command == 136 ? fengyu::CandidateDensity::Relaxed
-                                      : fengyu::CandidateDensity::Standard);
-            result = service_
-                         ? service_->SetCandidateDensityFromLanguageBar(density)
-                         : E_FAIL;
-        } else if (command == 160) {
-            result = service_
-                         ? service_->ToggleRememberAppModeFromLanguageBar()
-                         : E_FAIL;
-        } else if (command == 161) {
-            result = service_
-                         ? service_->SetCurrentAppRuleFromLanguageBar(
-                               fengyu::AppInputMode::Ascii)
-                         : E_FAIL;
-        } else if (command == 162) {
-            result = service_
-                         ? service_->SetCurrentAppRuleFromLanguageBar(
-                               fengyu::AppInputMode::Chinese)
-                         : E_FAIL;
-        } else if (command == 163) {
-            result = service_
-                         ? service_->SetCurrentAppRuleFromLanguageBar(std::nullopt)
-                         : E_FAIL;
-        } else if (command == 141 || command == 164) {
+        if (command == 141) {
             result = service_
                          ? service_->OpenAppearanceSettingsFromLanguageBar()
                          : E_FAIL;
@@ -1152,98 +754,26 @@ public:
     HRESULT STDMETHODCALLTYPE InitMenu(ITfMenu *menu) override {
         if (!menu) return E_POINTER;
         DebugLog("language-bar-init-menu");
-        const std::string schema = ReadConfiguredSchema();
-        const auto add = [&](UINT id, const wchar_t *text,
-                             const char *value) -> HRESULT {
-            DWORD flags = (schema == value) ? TF_LBMENUF_CHECKED : 0;
-            return menu->AddMenuItem(id, flags, nullptr, nullptr, text,
-                                     static_cast<ULONG>(wcslen(text)), nullptr);
-        };
-        HRESULT result = add(100, kFlypyShapeDisplayName, "flypyShape");
+        const wchar_t *settings_text = L"风语设置...";
+        HRESULT result = menu->AddMenuItem(
+            141, 0, nullptr, nullptr, settings_text,
+            static_cast<ULONG>(wcslen(settings_text)), nullptr);
         if (FAILED(result)) return result;
-        result = add(101, L"小鹤双拼", "flypyPhonetic");
-        if (FAILED(result)) return result;
-        return add(102, L"全拼", "fullPinyin");
+        const wchar_t *phrases_text = L"管理自定义词组...";
+        return menu->AddMenuItem(
+            140, 0, nullptr, nullptr, phrases_text,
+            static_cast<ULONG>(wcslen(phrases_text)), nullptr);
     }
     HRESULT STDMETHODCALLTYPE OnMenuSelect(UINT id) override {
-        if (id == 110 || id == 111) {
-            return service_ ? service_->SetFullWidthFromLanguageBar(id == 110)
-                            : E_FAIL;
-        }
-        if (id == 150 || id == 151) {
-            return service_ ? service_->SetAsciiPunctuationFromLanguageBar(id == 151)
-                            : E_FAIL;
-        }
-        if (FindPunctuationToggle(id)) {
-            return service_ ? service_->TogglePunctuationFromLanguageBar(id)
-                            : E_FAIL;
-        }
-        if (id == 158) {
-            return service_ ? service_->ToggleAutoPairFromLanguageBar() : E_FAIL;
-        }
-        if (id == 120 || id == 121) {
-            return service_ ? service_->SetTraditionalFromLanguageBar(id == 121)
-                            : E_FAIL;
-        }
-        if (id == 130 || id == 131) {
-            return service_ ? service_->SetCandidateThemeFromLanguageBar(id == 131)
-                            : E_FAIL;
-        }
-        if (id == 132 || id == 133) {
-            return service_
-                       ? service_->SetCandidateLayoutFromLanguageBar(
-                             id == 133
-                                 ? fengyu::CandidateLayoutDirection::Vertical
-                                 : fengyu::CandidateLayoutDirection::Horizontal)
-                       : E_FAIL;
-        }
-        if (id >= 134 && id <= 136) {
-            const auto density =
-                id == 134 ? fengyu::CandidateDensity::Compact
-                          : (id == 136 ? fengyu::CandidateDensity::Relaxed
-                                       : fengyu::CandidateDensity::Standard);
-            return service_ ? service_->SetCandidateDensityFromLanguageBar(density)
-                            : E_FAIL;
-        }
-        if (id == 160) {
-            return service_ ? service_->ToggleRememberAppModeFromLanguageBar()
-                            : E_FAIL;
-        }
-        if (id == 161) {
-            return service_ ? service_->SetCurrentAppRuleFromLanguageBar(
-                                  fengyu::AppInputMode::Ascii)
-                            : E_FAIL;
-        }
-        if (id == 162) {
-            return service_ ? service_->SetCurrentAppRuleFromLanguageBar(
-                                  fengyu::AppInputMode::Chinese)
-                            : E_FAIL;
-        }
-        if (id == 163) {
-            return service_ ? service_->SetCurrentAppRuleFromLanguageBar(
-                                  std::nullopt)
-                            : E_FAIL;
-        }
-        if (id == 141 || id == 164) {
+        if (id == 141) {
             return service_ ? service_->OpenAppearanceSettingsFromLanguageBar()
                             : E_FAIL;
         }
-        const char *schema = id == 100 ? "flypyShape"
-                             : id == 101 ? "flypyPhonetic"
-                                         : id == 102 ? "fullPinyin" : nullptr;
-        if (!schema) return S_FALSE;
-        const bool saved = WriteConfiguredSchema(schema);
-        DebugLog("language-bar-menu-select", saved ? S_OK : E_FAIL,
-                 static_cast<WPARAM>(id));
-        DebugLog(id == 100 ? "schema-menu-flypy-shape"
-                 : id == 101 ? "schema-menu-flypy-phonetic"
-                              : "schema-menu-full-pinyin",
-                 saved ? S_OK : E_FAIL);
-        if (saved && sink_) {
-            sink_->OnUpdate(TF_LBI_STATUS | TF_LBI_TEXT |
-                            TF_LBI_TOOLTIP | TF_LBI_ICON);
+        if (id == 140) {
+            return service_ ? service_->ManageCustomPhrasesFromLanguageBar()
+                            : E_FAIL;
         }
-        return saved ? S_OK : E_FAIL;
+        return S_FALSE;
     }
     HRESULT STDMETHODCALLTYPE GetIcon(HICON *icon) override {
         if (!icon) return E_POINTER;
@@ -2179,136 +1709,6 @@ HRESULT FengYuTextService::ToggleInputModeFromLanguageBar() {
     return result;
 }
 
-HRESULT FengYuTextService::SetFullWidthFromLanguageBar(bool enabled) {
-    full_width_ = enabled;
-    state_->SetPreferences(full_width_, punctuation_, traditional_,
-                           auto_pair_punct_);
-    const bool saved = WriteConfiguredBool(kFullWidthValue, enabled);
-    if (language_bar_button_) language_bar_button_->NotifyModeChanged();
-    DebugLog(enabled ? "character-width-full" : "character-width-half",
-             saved ? S_OK : E_FAIL);
-    return saved ? S_OK : E_FAIL;
-}
-
-HRESULT FengYuTextService::TogglePunctuationFromLanguageBar(UINT command) {
-    const PunctuationToggle *toggle = FindPunctuationToggle(command);
-    if (!toggle) return E_INVALIDARG;
-    bool &enabled = punctuation_.*toggle->field;
-    enabled = !enabled;
-    state_->SetPreferences(full_width_, punctuation_, traditional_,
-                           auto_pair_punct_);
-    const bool saved = WriteConfiguredBool(toggle->value, enabled);
-    DebugLog("punctuation-key-toggle", saved ? S_OK : E_FAIL,
-             static_cast<WPARAM>(command), enabled);
-    return saved ? S_OK : E_FAIL;
-}
-
-HRESULT FengYuTextService::ToggleAutoPairFromLanguageBar() {
-    auto_pair_punct_ = !auto_pair_punct_;
-    state_->SetPreferences(full_width_, punctuation_, traditional_,
-                           auto_pair_punct_);
-    const bool saved = fengyu::SetAutoPairPunctuation(auto_pair_punct_);
-    DebugLog("auto-pair-punct-toggle", saved ? S_OK : E_FAIL, 0,
-             auto_pair_punct_ ? TRUE : FALSE);
-    return saved ? S_OK : E_FAIL;
-}
-
-HRESULT FengYuTextService::SetAsciiPunctuationFromLanguageBar(bool enabled) {
-    punctuation_.chinese = !enabled;
-    state_->SetPreferences(full_width_, punctuation_, traditional_,
-                           auto_pair_punct_);
-    const bool saved = WriteConfiguredBool(kAsciiPunctuationValue, enabled);
-    if (language_bar_button_) language_bar_button_->NotifyModeChanged();
-    DebugLog(enabled ? "punctuation-ascii" : "punctuation-chinese",
-             saved ? S_OK : E_FAIL);
-    return saved ? S_OK : E_FAIL;
-}
-
-HRESULT FengYuTextService::SetTraditionalFromLanguageBar(bool enabled) {
-    traditional_ = enabled;
-    state_->SetPreferences(full_width_, punctuation_, traditional_,
-                           auto_pair_punct_);
-    const bool saved = WriteConfiguredBool(kTraditionalValue, enabled);
-    if (language_bar_button_) language_bar_button_->NotifyModeChanged();
-    DebugLog(enabled ? "script-traditional" : "script-simplified",
-             saved ? S_OK : E_FAIL);
-    return saved ? S_OK : E_FAIL;
-}
-
-HRESULT FengYuTextService::SetCandidateThemeFromLanguageBar(bool light) {
-    light_candidate_theme_ = light;
-    state_->SetCandidateTheme(light_candidate_theme_);
-    const bool saved = WriteConfiguredBool(kCandidateLightThemeValue, light);
-    DebugLog(light ? "candidate-theme-light" : "candidate-theme-dark",
-             saved ? S_OK : E_FAIL);
-    return saved ? S_OK : E_FAIL;
-}
-
-HRESULT FengYuTextService::SetCandidateLayoutFromLanguageBar(
-    fengyu::CandidateLayoutDirection layout) {
-    appearance_.layout = layout;
-    state_->SetCandidateAppearance(appearance_);
-    const bool saved = fengyu::SetCandidateLayout(layout);
-    DebugLog(layout == fengyu::CandidateLayoutDirection::Vertical
-                 ? "candidate-layout-vertical"
-                 : "candidate-layout-horizontal",
-             saved ? S_OK : E_FAIL);
-    return saved ? S_OK : E_FAIL;
-}
-
-HRESULT FengYuTextService::SetCandidateDensityFromLanguageBar(
-    fengyu::CandidateDensity density) {
-    appearance_.density = density;
-    state_->SetCandidateAppearance(appearance_);
-    const bool saved = fengyu::SetCandidateDensity(density);
-    DebugLog("candidate-density", saved ? S_OK : E_FAIL,
-             static_cast<WPARAM>(density));
-    return saved ? S_OK : E_FAIL;
-}
-
-HRESULT FengYuTextService::ToggleRememberAppModeFromLanguageBar() {
-    remember_app_mode_ = !remember_app_mode_;
-    const bool saved = fengyu::SetRememberAppMode(remember_app_mode_);
-    if (remember_app_mode_ && !current_process_.empty()) {
-        fengyu::WriteRememberedAppMode(
-            current_process_, ascii_mode_ ? fengyu::AppInputMode::Ascii
-                                          : fengyu::AppInputMode::Chinese);
-    }
-    DebugLog("remember-app-mode-toggle", saved ? S_OK : E_FAIL, 0,
-             remember_app_mode_ ? TRUE : FALSE);
-    return saved ? S_OK : E_FAIL;
-}
-
-HRESULT FengYuTextService::SetCurrentAppRuleFromLanguageBar(
-    std::optional<fengyu::AppInputMode> mode) {
-    if (current_process_.empty()) return S_FALSE;
-    ReloadAppRulesIfChanged(true);
-    if (mode.has_value()) {
-        fengyu::SetUserAppModeRule(&app_rules_, current_process_, *mode);
-    } else {
-        fengyu::RemoveUserAppModeRule(&app_rules_, current_process_);
-    }
-    const auto path = fengyu::AppRulesFilePath();
-    const bool saved =
-        !path.empty() && fengyu::SaveAppModeRulesFile(path, app_rules_);
-    ReloadAppRulesIfChanged(true);
-    if (mode.has_value()) {
-        const bool target_ascii = (*mode == fengyu::AppInputMode::Ascii);
-        if (ascii_mode_ != target_ascii) {
-            ascii_mode_ = target_ascii;
-            if (language_bar_button_) language_bar_button_->NotifyModeChanged();
-        }
-        if (remember_app_mode_) {
-            fengyu::WriteRememberedAppMode(current_process_, *mode);
-        }
-    } else {
-        fengyu::ClearRememberedAppMode(current_process_);
-        ApplyResolvedAppMode(true);
-    }
-    DebugLog("app-rule-update", saved ? S_OK : E_FAIL);
-    return saved ? S_OK : E_FAIL;
-}
-
 HRESULT FengYuTextService::OpenAppearanceSettingsFromLanguageBar() {
     const auto result = fengyu::ShowAppearanceSettingsDialog(
         GetForegroundWindow(), current_process_);
@@ -2356,16 +1756,18 @@ void FengYuTextService::ApplyResolvedAppMode(bool allow_when_focused) {
 
 void FengYuTextService::ReloadAllSettings(bool apply_app_mode) {
     state_->ReloadSchema();
-    full_width_ = ReadConfiguredBool(kFullWidthValue, false);
-    punctuation_.chinese = !ReadConfiguredBool(kAsciiPunctuationValue, false);
-    for (const auto &toggle : kPunctuationToggles) {
-        punctuation_.*toggle.field =
-            ReadConfiguredBool(toggle.value, FyPunctuationOptions{}.*toggle.field);
-    }
+    full_width_ = fengyu::FullWidth();
+    punctuation_.chinese = !fengyu::AsciiPunctuation();
+    const auto punct_settings = fengyu::ReadPunctuationSettings();
+    punctuation_.bracket = punct_settings.bracket;
+    punctuation_.angle = punct_settings.angle;
+    punctuation_.backslash = punct_settings.backslash;
+    punctuation_.caret = punct_settings.caret;
+    punctuation_.underscore = punct_settings.underscore;
+    punctuation_.yuan = punct_settings.yuan;
     auto_pair_punct_ = fengyu::AutoPairPunctuation();
-    traditional_ = ReadConfiguredBool(kTraditionalValue, false);
-    light_candidate_theme_ =
-        ReadConfiguredBool(kCandidateLightThemeValue, false);
+    traditional_ = fengyu::Traditional();
+    light_candidate_theme_ = fengyu::CandidateLightTheme();
     remember_app_mode_ = fengyu::RememberAppMode();
     appearance_ = fengyu::ReadCandidateAppearance();
     state_->EnsureDataDirectoryCurrent();
@@ -2375,6 +1777,7 @@ void FengYuTextService::ReloadAllSettings(bool apply_app_mode) {
                            auto_pair_punct_);
     state_->SetCandidateTheme(light_candidate_theme_);
     state_->SetCandidateAppearance(appearance_);
+    if (language_bar_button_) language_bar_button_->NotifyModeChanged();
     if (apply_app_mode) {
         ApplyResolvedAppMode(true);
     }

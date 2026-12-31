@@ -31,20 +31,37 @@ constexpr wchar_t kDialogClass[] = L"WindWhisperAppearanceSettingsDialog";
 constexpr WORD kCommonControlsManifest = 3;  // IDR_FENGYU_COMMON_CONTROLS
 
 constexpr int kClientWidth = 740;
-constexpr int kClientHeight = 720;
-constexpr int kMargin = 20;
+constexpr int kClientHeight = 560;
+constexpr int kMargin = 16;
 
-constexpr int kChineseFontCombo = 2001;
-constexpr int kChineseFontPick = 2002;
-constexpr int kEnglishFontCombo = 2003;
-constexpr int kEnglishFontPick = 2004;
-constexpr int kLayoutCombo = 2005;
-constexpr int kDensityCombo = 2006;
-constexpr int kCornerRadiusEdit = 2007;
-constexpr int kPanelPaddingEdit = 2008;
-constexpr int kAutoPairCheck = 2009;
+constexpr int kTabControl = 2000;
+
+// Tab 0: Input & Punctuation
+constexpr int kSchemaCombo = 2101;
+constexpr int kScriptCombo = 2102;
+constexpr int kWidthCombo = 2103;
+constexpr int kPunctModeCombo = 2104;
+constexpr int kAutoPairCheck = 2105;
+constexpr int kPunctBracketCheck = 2106;
+constexpr int kPunctAngleCheck = 2107;
+constexpr int kPunctBackslashCheck = 2108;
+constexpr int kPunctCaretCheck = 2109;
+constexpr int kPunctUnderscoreCheck = 2110;
+constexpr int kPunctYuanCheck = 2111;
+
+// Tab 1: Appearance & Layout
+constexpr int kThemeCombo = 2000 + 1;
+constexpr int kChineseFontCombo = 2002;
+constexpr int kChineseFontPick = 2003;
+constexpr int kEnglishFontCombo = 2004;
+constexpr int kEnglishFontPick = 2005;
+constexpr int kLayoutCombo = 2006;
+constexpr int kDensityCombo = 2007;
+constexpr int kCornerRadiusEdit = 2008;
+constexpr int kPanelPaddingEdit = 2009;
+
+// Tab 2: App Rules
 constexpr int kRememberAppCheck = 2010;
-
 constexpr int kRulesList = 2020;
 constexpr int kRuleProcessEdit = 2021;
 constexpr int kRuleCurrentAppBtn = 2022;
@@ -52,11 +69,13 @@ constexpr int kRuleModeCombo = 2023;
 constexpr int kRuleAddUpdateBtn = 2024;
 constexpr int kRuleDeleteBtn = 2025;
 
+// Tab 3: Data Sync
 constexpr int kSyncDirEdit = 2026;
 constexpr int kSyncDirPickBtn = 2027;
 constexpr int kSyncDirResetBtn = 2028;
 
-constexpr int kResetAppearanceBtn = 2030;
+// Shared footer controls
+constexpr int kResetDefaultsBtn = 2030;
 constexpr int kSaveBtn = 2031;
 constexpr int kCancelBtn = 2032;
 constexpr int kStatusLabel = 2033;
@@ -71,26 +90,59 @@ struct DialogState {
     std::string current_process;
     AppModeRuleDocument rules_doc;
     std::vector<RuleDisplayRow> display_rows;
-    CandidateAppearance appearance;
+
+    std::string schema = "flypyShape";
+    bool traditional = false;
+    bool full_width = false;
+    bool ascii_punctuation = false;
     bool auto_pair = false;
+    PunctuationSettings punctuation;
+
+    bool light_theme = false;
+    CandidateAppearance appearance;
+
     bool remember_app = true;
     std::wstring initial_sync_dir;
     std::wstring sync_dir;
 
     HWND window = nullptr;
+    HWND tab = nullptr;
+    std::vector<HWND> tab_controls[4];
+    int active_tab = 0;
+
+    // Tab 0
+    HWND schema_combo = nullptr;
+    HWND script_combo = nullptr;
+    HWND width_combo = nullptr;
+    HWND punct_mode_combo = nullptr;
+    HWND auto_pair_check = nullptr;
+    HWND punct_bracket_check = nullptr;
+    HWND punct_angle_check = nullptr;
+    HWND punct_backslash_check = nullptr;
+    HWND punct_caret_check = nullptr;
+    HWND punct_underscore_check = nullptr;
+    HWND punct_yuan_check = nullptr;
+
+    // Tab 1
+    HWND theme_combo = nullptr;
     HWND chinese_font = nullptr;
     HWND english_font = nullptr;
     HWND layout = nullptr;
     HWND density = nullptr;
     HWND corner_radius = nullptr;
     HWND panel_padding = nullptr;
-    HWND auto_pair_check = nullptr;
+
+    // Tab 2
     HWND remember_app_check = nullptr;
     HWND rules_list = nullptr;
     HWND rule_process = nullptr;
     HWND rule_mode = nullptr;
     HWND rule_delete = nullptr;
+
+    // Tab 3
     HWND sync_dir_edit = nullptr;
+
+    // Footer
     HWND status = nullptr;
 
     HFONT font = nullptr;
@@ -107,6 +159,24 @@ struct DialogState {
 
 int Scale(UINT dpi, int px) {
     return MulDiv(px, static_cast<int>(dpi), 96);
+}
+
+HWND AddTabControl(DialogState *state, int tab_index, HWND control) {
+    if (state && tab_index >= 0 && tab_index < 4 && control) {
+        state->tab_controls[tab_index].push_back(control);
+    }
+    return control;
+}
+
+void ShowTab(DialogState *state, int tab_index) {
+    if (!state || tab_index < 0 || tab_index >= 4) return;
+    state->active_tab = tab_index;
+    for (int i = 0; i < 4; ++i) {
+        const int cmd = (i == tab_index) ? SW_SHOW : SW_HIDE;
+        for (HWND ctrl : state->tab_controls[i]) {
+            ShowWindow(ctrl, cmd);
+        }
+    }
 }
 
 std::wstring ControlText(HWND control) {
@@ -137,7 +207,6 @@ void SetListSubItem(HWND list, int row, int col, const std::wstring &text) {
 void RebuildRuleDisplayRows(DialogState *state) {
     if (!state) return;
     state->display_rows.clear();
-    // Show user rules first, then built-in defaults that are not overridden.
     for (const auto &rule : state->rules_doc.rules) {
         state->display_rows.push_back({rule.process_name, rule.mode, true});
     }
@@ -254,8 +323,53 @@ bool ParseIntRange(const std::wstring &text, int min_val, int max_val,
     return true;
 }
 
-void PopulateAppearanceControls(DialogState *state) {
+void UpdatePunctuationCheckboxStates(DialogState *state) {
+    if (!state || !state->punct_mode_combo) return;
+    const LRESULT sel =
+        SendMessageW(state->punct_mode_combo, CB_GETCURSEL, 0, 0);
+    const BOOL chinese_punct = (sel != 1) ? TRUE : FALSE;
+    for (HWND cb : {state->auto_pair_check, state->punct_bracket_check,
+                    state->punct_angle_check, state->punct_backslash_check,
+                    state->punct_caret_check, state->punct_underscore_check,
+                    state->punct_yuan_check}) {
+        if (cb) EnableWindow(cb, chinese_punct);
+    }
+}
+
+void PopulateControls(DialogState *state) {
     if (!state) return;
+
+    // Tab 0: Input & Punctuation
+    int schema_index = 0;
+    if (state->schema == "flypyPhonetic") schema_index = 1;
+    else if (state->schema == "fullPinyin") schema_index = 2;
+    SendMessageW(state->schema_combo, CB_SETCURSEL, schema_index, 0);
+    SendMessageW(state->script_combo, CB_SETCURSEL,
+                 state->traditional ? 1 : 0, 0);
+    SendMessageW(state->width_combo, CB_SETCURSEL,
+                 state->full_width ? 1 : 0, 0);
+    SendMessageW(state->punct_mode_combo, CB_SETCURSEL,
+                 state->ascii_punctuation ? 1 : 0, 0);
+    SendMessageW(state->auto_pair_check, BM_SETCHECK,
+                 state->auto_pair ? BST_CHECKED : BST_UNCHECKED, 0);
+    SendMessageW(state->punct_bracket_check, BM_SETCHECK,
+                 state->punctuation.bracket ? BST_CHECKED : BST_UNCHECKED, 0);
+    SendMessageW(state->punct_angle_check, BM_SETCHECK,
+                 state->punctuation.angle ? BST_CHECKED : BST_UNCHECKED, 0);
+    SendMessageW(state->punct_backslash_check, BM_SETCHECK,
+                 state->punctuation.backslash ? BST_CHECKED : BST_UNCHECKED, 0);
+    SendMessageW(state->punct_caret_check, BM_SETCHECK,
+                 state->punctuation.caret ? BST_CHECKED : BST_UNCHECKED, 0);
+    SendMessageW(state->punct_underscore_check, BM_SETCHECK,
+                 state->punctuation.underscore ? BST_CHECKED : BST_UNCHECKED,
+                 0);
+    SendMessageW(state->punct_yuan_check, BM_SETCHECK,
+                 state->punctuation.yuan ? BST_CHECKED : BST_UNCHECKED, 0);
+    UpdatePunctuationCheckboxStates(state);
+
+    // Tab 1: Appearance & Layout
+    SendMessageW(state->theme_combo, CB_SETCURSEL,
+                 state->light_theme ? 1 : 0, 0);
     SetWindowTextW(state->chinese_font, state->appearance.chinese_font.c_str());
     SetWindowTextW(state->english_font, state->appearance.english_font.c_str());
     SendMessageW(
@@ -273,10 +387,12 @@ void PopulateAppearanceControls(DialogState *state) {
                    std::to_wstring(state->appearance.corner_radius).c_str());
     SetWindowTextW(state->panel_padding,
                    std::to_wstring(state->appearance.panel_padding).c_str());
-    SendMessageW(state->auto_pair_check, BM_SETCHECK,
-                 state->auto_pair ? BST_CHECKED : BST_UNCHECKED, 0);
+
+    // Tab 2: App Rules
     SendMessageW(state->remember_app_check, BM_SETCHECK,
                  state->remember_app ? BST_CHECKED : BST_UNCHECKED, 0);
+
+    // Tab 3: Data Sync
     if (state->sync_dir_edit) {
         const std::wstring display = state->sync_dir.empty()
                                          ? DefaultDataDirectory()
@@ -287,9 +403,12 @@ void PopulateAppearanceControls(DialogState *state) {
 
 bool SaveAllSettings(DialogState *state) {
     if (!state) return false;
+
     int radius = kDefaultCornerRadius;
     if (!ParseIntRange(ControlText(state->corner_radius), kMinCornerRadius,
                        kMaxCornerRadius, &radius)) {
+        TabCtrl_SetCurSel(state->tab, 1);
+        ShowTab(state, 1);
         SetStatus(state, L"圆角大小须为 0～20 的整数。", true);
         SetFocus(state->corner_radius);
         return false;
@@ -297,11 +416,45 @@ bool SaveAllSettings(DialogState *state) {
     int padding = kDefaultPanelPadding;
     if (!ParseIntRange(ControlText(state->panel_padding), kMinPanelPadding,
                        kMaxPanelPadding, &padding)) {
+        TabCtrl_SetCurSel(state->tab, 1);
+        ShowTab(state, 1);
         SetStatus(state, L"内边距须为 0～16 的整数。", true);
         SetFocus(state->panel_padding);
         return false;
     }
 
+    const LRESULT schema_sel =
+        SendMessageW(state->schema_combo, CB_GETCURSEL, 0, 0);
+    const std::string schema =
+        schema_sel == 1 ? "flypyPhonetic"
+                        : (schema_sel == 2 ? "fullPinyin" : "flypyShape");
+    const bool traditional =
+        SendMessageW(state->script_combo, CB_GETCURSEL, 0, 0) == 1;
+    const bool full_width =
+        SendMessageW(state->width_combo, CB_GETCURSEL, 0, 0) == 1;
+    const bool ascii_punct =
+        SendMessageW(state->punct_mode_combo, CB_GETCURSEL, 0, 0) == 1;
+    const bool auto_pair =
+        SendMessageW(state->auto_pair_check, BM_GETCHECK, 0, 0) == BST_CHECKED;
+
+    PunctuationSettings punct;
+    punct.bracket = SendMessageW(state->punct_bracket_check, BM_GETCHECK, 0, 0) ==
+                    BST_CHECKED;
+    punct.angle = SendMessageW(state->punct_angle_check, BM_GETCHECK, 0, 0) ==
+                  BST_CHECKED;
+    punct.backslash =
+        SendMessageW(state->punct_backslash_check, BM_GETCHECK, 0, 0) ==
+        BST_CHECKED;
+    punct.caret = SendMessageW(state->punct_caret_check, BM_GETCHECK, 0, 0) ==
+                  BST_CHECKED;
+    punct.underscore =
+        SendMessageW(state->punct_underscore_check, BM_GETCHECK, 0, 0) ==
+        BST_CHECKED;
+    punct.yuan = SendMessageW(state->punct_yuan_check, BM_GETCHECK, 0, 0) ==
+                 BST_CHECKED;
+
+    const bool light_theme =
+        SendMessageW(state->theme_combo, CB_GETCURSEL, 0, 0) == 1;
     CandidateAppearance updated;
     updated.chinese_font = ControlText(state->chinese_font);
     updated.english_font = ControlText(state->english_font);
@@ -318,8 +471,6 @@ bool SaveAllSettings(DialogState *state) {
     updated.panel_padding = padding;
     updated = NormalizeCandidateAppearance(std::move(updated));
 
-    const bool auto_pair =
-        SendMessageW(state->auto_pair_check, BM_GETCHECK, 0, 0) == BST_CHECKED;
     const bool remember_app =
         SendMessageW(state->remember_app_check, BM_GETCHECK, 0, 0) ==
         BST_CHECKED;
@@ -331,11 +482,17 @@ bool SaveAllSettings(DialogState *state) {
         SetStatus(state, L"保存 app_rules.tsv 失败，请检查文件权限。", true);
         return false;
     }
-    if (!WriteCandidateAppearance(updated) ||
-        !SetAutoPairPunctuation(auto_pair) || !SetRememberAppMode(remember_app)) {
+
+    if (!SetConfiguredSchema(schema) || !SetTraditional(traditional) ||
+        !SetFullWidth(full_width) || !SetAsciiPunctuation(ascii_punct) ||
+        !WritePunctuationSettings(punct) || !SetAutoPairPunctuation(auto_pair) ||
+        !SetCandidateLightTheme(light_theme) ||
+        !WriteCandidateAppearance(updated) ||
+        !SetRememberAppMode(remember_app)) {
         SetStatus(state, L"写入注册表设置失败。", true);
         return false;
     }
+
     if (state->sync_dir != state->initial_sync_dir) {
         const std::wstring old_dir = state->initial_sync_dir.empty()
                                          ? DefaultDataDirectory()
@@ -355,8 +512,15 @@ bool SaveAllSettings(DialogState *state) {
         }
         state->initial_sync_dir = state->sync_dir;
     }
-    state->appearance = updated;
+
+    state->schema = schema;
+    state->traditional = traditional;
+    state->full_width = full_width;
+    state->ascii_punctuation = ascii_punct;
     state->auto_pair = auto_pair;
+    state->punctuation = punct;
+    state->light_theme = light_theme;
+    state->appearance = updated;
     state->remember_app = remember_app;
     state->result = AppearanceSettingsResult::Saved;
     return true;
@@ -386,262 +550,601 @@ void CreateDialogControls(HWND window, DialogState *state) {
         OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY,
         DEFAULT_PITCH | FF_DONTCARE, L"Microsoft YaHei UI");
 
-    int y = S(kMargin);
     const int left = S(kMargin);
     const int content_w = S(kClientWidth - kMargin * 2);
+    const int tab_top = S(kMargin);
+    const int tab_h = S(kClientHeight - kMargin - 86);
 
-    HWND h1 = CreateWindowW(L"STATIC", L"候选窗外观与标点设置",
-                            WS_CHILD | WS_VISIBLE, left, y, content_w, S(22),
-                            window, nullptr, instance, nullptr);
-    y += S(28);
-
-    const int label_w = S(86);
-    const int combo_w = S(210);
-    const int pick_w = S(64);
-    const int col2_x = left + label_w + combo_w + pick_w + S(24);
-
-    // Row 1: Chinese font & English font
-    CreateWindowW(L"STATIC", L"中文字体：", WS_CHILD | WS_VISIBLE, left,
-                  y + S(3), label_w, S(22), window, nullptr, instance, nullptr);
-    state->chinese_font = CreateWindowW(
-        L"COMBOBOX", L"",
-        WS_CHILD | WS_VISIBLE | WS_TABSTOP | WS_VSCROLL | CBS_DROPDOWN |
-            CBS_AUTOHSCROLL,
-        left + label_w, y, combo_w, S(180), window,
-        reinterpret_cast<HMENU>(static_cast<INT_PTR>(kChineseFontCombo)),
-        instance, nullptr);
-    for (const wchar_t *face : {L"Microsoft YaHei UI", L"SimHei", L"SimSun",
-                                L"KaiTi", L"FangSong", L"DengXian",
-                                L"Noto Sans SC"}) {
-        SendMessageW(state->chinese_font, CB_ADDSTRING, 0,
-                     reinterpret_cast<LPARAM>(face));
-    }
-    CreateWindowW(L"BUTTON", L"选择...", WS_CHILD | WS_VISIBLE | WS_TABSTOP,
-                  left + label_w + combo_w + S(6), y, pick_w, S(26), window,
-                  reinterpret_cast<HMENU>(static_cast<INT_PTR>(kChineseFontPick)),
-                  instance, nullptr);
-
-    CreateWindowW(L"STATIC", L"英文字体：", WS_CHILD | WS_VISIBLE, col2_x,
-                  y + S(3), label_w, S(22), window, nullptr, instance, nullptr);
-    const int en_combo_w =
-        (std::max)(S(120), left + content_w - (col2_x + label_w + pick_w + S(6)));
-    state->english_font = CreateWindowW(
-        L"COMBOBOX", L"",
-        WS_CHILD | WS_VISIBLE | WS_TABSTOP | WS_VSCROLL | CBS_DROPDOWN |
-            CBS_AUTOHSCROLL,
-        col2_x + label_w, y, en_combo_w, S(180), window,
-        reinterpret_cast<HMENU>(static_cast<INT_PTR>(kEnglishFontCombo)),
-        instance, nullptr);
-    for (const wchar_t *face : {L"Segoe UI", L"Consolas", L"Cascadia Mono",
-                                L"Arial", L"Calibri", L"Inter",
-                                L"JetBrains Mono"}) {
-        SendMessageW(state->english_font, CB_ADDSTRING, 0,
-                     reinterpret_cast<LPARAM>(face));
-    }
-    CreateWindowW(L"BUTTON", L"选择...", WS_CHILD | WS_VISIBLE | WS_TABSTOP,
-                  col2_x + label_w + en_combo_w + S(6), y, pick_w, S(26), window,
-                  reinterpret_cast<HMENU>(static_cast<INT_PTR>(kEnglishFontPick)),
-                  instance, nullptr);
-
-    y += S(36);
-
-    // Row 2: Layout, Density, Corner radius, Padding
-    CreateWindowW(L"STATIC", L"候选排列：", WS_CHILD | WS_VISIBLE, left,
-                  y + S(3), label_w, S(22), window, nullptr, instance, nullptr);
-    state->layout = CreateWindowW(
-        L"COMBOBOX", L"",
-        WS_CHILD | WS_VISIBLE | WS_TABSTOP | CBS_DROPDOWNLIST,
-        left + label_w, y, S(100), S(120), window,
-        reinterpret_cast<HMENU>(static_cast<INT_PTR>(kLayoutCombo)), instance,
-        nullptr);
-    SendMessageW(state->layout, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"横排"));
-    SendMessageW(state->layout, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"竖排"));
-
-    const int density_x = left + label_w + S(114);
-    CreateWindowW(L"STATIC", L"密度：", WS_CHILD | WS_VISIBLE, density_x,
-                  y + S(3), S(48), S(22), window, nullptr, instance, nullptr);
-    state->density = CreateWindowW(
-        L"COMBOBOX", L"",
-        WS_CHILD | WS_VISIBLE | WS_TABSTOP | CBS_DROPDOWNLIST,
-        density_x + S(48), y, S(96), S(120), window,
-        reinterpret_cast<HMENU>(static_cast<INT_PTR>(kDensityCombo)), instance,
-        nullptr);
-    SendMessageW(state->density, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"紧凑"));
-    SendMessageW(state->density, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"标准"));
-    SendMessageW(state->density, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"宽松"));
-
-    const int radius_x = density_x + S(158);
-    CreateWindowW(L"STATIC", L"圆角(0-20)：", WS_CHILD | WS_VISIBLE, radius_x,
-                  y + S(3), S(84), S(22), window, nullptr, instance, nullptr);
-    state->corner_radius = CreateWindowExW(
-        WS_EX_CLIENTEDGE, L"EDIT", L"8",
-        WS_CHILD | WS_VISIBLE | WS_TABSTOP | ES_NUMBER,
-        radius_x + S(84), y, S(52), S(24), window,
-        reinterpret_cast<HMENU>(static_cast<INT_PTR>(kCornerRadiusEdit)),
+    state->tab = CreateWindowW(
+        WC_TABCONTROLW, L"",
+        WS_CHILD | WS_VISIBLE | WS_CLIPSIBLINGS | WS_TABSTOP,
+        left, tab_top, content_w, tab_h, window,
+        reinterpret_cast<HMENU>(static_cast<INT_PTR>(kTabControl)),
         instance, nullptr);
 
-    const int pad_x = radius_x + S(148);
-    CreateWindowW(L"STATIC", L"边距(0-16)：", WS_CHILD | WS_VISIBLE, pad_x,
-                  y + S(3), S(84), S(22), window, nullptr, instance, nullptr);
-    state->panel_padding = CreateWindowExW(
-        WS_EX_CLIENTEDGE, L"EDIT", L"4",
-        WS_CHILD | WS_VISIBLE | WS_TABSTOP | ES_NUMBER,
-        pad_x + S(84), y, S(52), S(24), window,
-        reinterpret_cast<HMENU>(static_cast<INT_PTR>(kPanelPaddingEdit)),
-        instance, nullptr);
-
-    y += S(36);
-
-    // Row 3: Checkboxes
-    state->auto_pair_check = CreateWindowW(
-        L"BUTTON", L"成对符号自动补全（“” ‘’ （） 【】 《》，光标回移至括号内）",
-        WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_AUTOCHECKBOX, left, y,
-        content_w, S(24), window,
-        reinterpret_cast<HMENU>(static_cast<INT_PTR>(kAutoPairCheck)), instance,
-        nullptr);
-    y += S(28);
-    state->remember_app_check = CreateWindowW(
-        L"BUTTON", L"按应用记忆上次中英状态（切换窗口时恢复该应用上次状态）",
-        WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_AUTOCHECKBOX, left, y,
-        content_w, S(24), window,
-        reinterpret_cast<HMENU>(static_cast<INT_PTR>(kRememberAppCheck)),
-        instance, nullptr);
-
-    y += S(34);
-
-    // Section 2: App Rules
-    HWND h2 = CreateWindowW(
-        L"STATIC", L"应用默认模式规则（自定义规则保存在 app_rules.tsv，优先于内置规则）",
-        WS_CHILD | WS_VISIBLE, left, y, content_w, S(22), window, nullptr,
-        instance, nullptr);
-    y += S(26);
-
-    const int list_h = S(240);
-    state->rules_list = CreateWindowExW(
-        WS_EX_CLIENTEDGE, WC_LISTVIEWW, L"",
-        WS_CHILD | WS_VISIBLE | WS_TABSTOP | LVS_REPORT | LVS_SINGLESEL |
-            LVS_SHOWSELALWAYS,
-        left, y, content_w, list_h, window,
-        reinterpret_cast<HMENU>(static_cast<INT_PTR>(kRulesList)), instance,
-        nullptr);
-    ListView_SetExtendedListViewStyle(
-        state->rules_list, LVS_EX_FULLROWSELECT | LVS_EX_GRIDLINES);
-    SetWindowTheme(state->rules_list, L"Explorer", nullptr);
-
-    LVCOLUMNW col{};
-    col.mask = LVCF_TEXT | LVCF_WIDTH | LVCF_SUBITEM;
-    col.iSubItem = 0;
-    col.pszText = const_cast<wchar_t *>(L"应用进程名");
-    col.cx = S(360);
-    SendMessageW(state->rules_list, LVM_INSERTCOLUMNW,
-                 static_cast<WPARAM>(col.iSubItem),
-                 reinterpret_cast<LPARAM>(&col));
-    col.iSubItem = 1;
-    col.pszText = const_cast<wchar_t *>(L"默认模式");
-    col.cx = S(140);
-    SendMessageW(state->rules_list, LVM_INSERTCOLUMNW,
-                 static_cast<WPARAM>(col.iSubItem),
-                 reinterpret_cast<LPARAM>(&col));
-    col.iSubItem = 2;
-    col.pszText = const_cast<wchar_t *>(L"来源");
-    col.cx = S(160);
-    SendMessageW(state->rules_list, LVM_INSERTCOLUMNW,
-                 static_cast<WPARAM>(col.iSubItem),
-                 reinterpret_cast<LPARAM>(&col));
-
-    y += list_h + S(12);
-
-    // Rule editing row
-    CreateWindowW(L"STATIC", L"进程名：", WS_CHILD | WS_VISIBLE, left,
-                  y + S(3), S(60), S(22), window, nullptr, instance, nullptr);
-    state->rule_process = CreateWindowExW(
-        WS_EX_CLIENTEDGE, L"EDIT", L"",
-        WS_CHILD | WS_VISIBLE | WS_TABSTOP | ES_AUTOHSCROLL,
-        left + S(62), y, S(210), S(24), window,
-        reinterpret_cast<HMENU>(static_cast<INT_PTR>(kRuleProcessEdit)),
-        instance, nullptr);
-    HWND current_btn = CreateWindowW(
-        L"BUTTON", L"当前应用", WS_CHILD | WS_VISIBLE | WS_TABSTOP,
-        left + S(278), y, S(76), S(26), window,
-        reinterpret_cast<HMENU>(static_cast<INT_PTR>(kRuleCurrentAppBtn)),
-        instance, nullptr);
-    if (state->current_process.empty()) {
-        EnableWindow(current_btn, FALSE);
+    const wchar_t *tab_titles[] = {
+        L"输入与标点", L"外观与排版", L"应用规则", L"数据同步"
+    };
+    for (int i = 0; i < 4; ++i) {
+        TCITEMW tie{};
+        tie.mask = TCIF_TEXT;
+        tie.pszText = const_cast<wchar_t *>(tab_titles[i]);
+        SendMessageW(state->tab, TCM_INSERTITEMW, static_cast<WPARAM>(i),
+                     reinterpret_cast<LPARAM>(&tie));
     }
 
-    state->rule_mode = CreateWindowW(
-        L"COMBOBOX", L"",
-        WS_CHILD | WS_VISIBLE | WS_TABSTOP | CBS_DROPDOWNLIST,
-        left + S(362), y, S(86), S(100), window,
-        reinterpret_cast<HMENU>(static_cast<INT_PTR>(kRuleModeCombo)), instance,
-        nullptr);
-    SendMessageW(state->rule_mode, CB_ADDSTRING, 0,
-                 reinterpret_cast<LPARAM>(L"英文"));
-    SendMessageW(state->rule_mode, CB_ADDSTRING, 0,
-                 reinterpret_cast<LPARAM>(L"中文"));
-    SendMessageW(state->rule_mode, CB_SETCURSEL, 0, 0);
+    RECT page_rc{left, tab_top, left + content_w, tab_top + tab_h};
+    SendMessageW(state->tab, TCM_ADJUSTRECT, FALSE,
+                 reinterpret_cast<LPARAM>(&page_rc));
+    const int px = page_rc.left + S(16);
+    const int py = page_rc.top + S(14);
+    const int pw = page_rc.right - page_rc.left - S(32);
 
-    CreateWindowW(
-        L"BUTTON", L"添加/更新", WS_CHILD | WS_VISIBLE | WS_TABSTOP,
-        left + S(456), y, S(96), S(26), window,
-        reinterpret_cast<HMENU>(static_cast<INT_PTR>(kRuleAddUpdateBtn)),
-        instance, nullptr);
-    state->rule_delete = CreateWindowW(
-        L"BUTTON", L"删除自定义", WS_CHILD | WS_VISIBLE | WS_TABSTOP,
-        left + S(560), y, S(104), S(26), window,
-        reinterpret_cast<HMENU>(static_cast<INT_PTR>(kRuleDeleteBtn)), instance,
-        nullptr);
+    std::vector<HWND> heading_labels;
 
-    y += S(38);
+    // -------------------------------------------------------------------------
+    // Tab 0: Input & Punctuation
+    // -------------------------------------------------------------------------
+    {
+        int y = py;
+        HWND h_scheme = AddTabControl(
+            state, 0,
+            CreateWindowW(L"STATIC", L"输入方案与模式", WS_CHILD, px, y, pw,
+                          S(22), window, nullptr, instance, nullptr));
+        heading_labels.push_back(h_scheme);
+        y += S(30);
 
-    // Section 3: Multi-device Sync Directory
-    const std::wstring sync_section_title =
-        L"多端数据同步（选择网盘 / Syncthing 目录，本机分片 ID：" +
-        Utf8ToWideString(DeviceId()) + L"）";
-    HWND h3 = CreateWindowW(
-        L"STATIC", sync_section_title.c_str(),
-        WS_CHILD | WS_VISIBLE, left, y, content_w, S(22), window, nullptr,
-        instance, nullptr);
-    y += S(26);
-    const int sync_btn_w = S(96);
-    const int sync_edit_w = content_w - sync_btn_w * 2 - S(16);
-    state->sync_dir_edit = CreateWindowExW(
-        WS_EX_CLIENTEDGE, L"EDIT", L"",
-        WS_CHILD | WS_VISIBLE | WS_TABSTOP | ES_AUTOHSCROLL | ES_READONLY, left,
-        y, sync_edit_w, S(25), window,
-        reinterpret_cast<HMENU>(static_cast<INT_PTR>(kSyncDirEdit)), instance,
-        nullptr);
-    CreateWindowW(
-        L"BUTTON", L"选择目录...", WS_CHILD | WS_VISIBLE | WS_TABSTOP,
-        left + sync_edit_w + S(8), y, sync_btn_w, S(26), window,
-        reinterpret_cast<HMENU>(static_cast<INT_PTR>(kSyncDirPickBtn)),
-        instance, nullptr);
-    CreateWindowW(
-        L"BUTTON", L"恢复默认", WS_CHILD | WS_VISIBLE | WS_TABSTOP,
-        left + sync_edit_w + sync_btn_w + S(16), y, sync_btn_w, S(26), window,
-        reinterpret_cast<HMENU>(static_cast<INT_PTR>(kSyncDirResetBtn)),
-        instance, nullptr);
-    y += S(30);
-    CreateWindowW(
-        L"STATIC",
-        L"提示：切换目录时自动迁移并按最新时间合并 custom_words.tsv；Syncthing 请忽略 *.lock 与 *.tmp。",
-        WS_CHILD | WS_VISIBLE, left, y, content_w, S(20), window, nullptr,
-        instance, nullptr);
-    y += S(32);
+        const int lbl_w = S(86);
+        const int cb_w = S(160);
+        const int col2_x = px + lbl_w + cb_w + S(36);
 
-    // Status label
+        AddTabControl(
+            state, 0,
+            CreateWindowW(L"STATIC", L"输入方案：", WS_CHILD, px, y + S(3),
+                          lbl_w, S(22), window, nullptr, instance, nullptr));
+        state->schema_combo = AddTabControl(
+            state, 0,
+            CreateWindowW(
+                L"COMBOBOX", L"",
+                WS_CHILD | WS_TABSTOP | CBS_DROPDOWNLIST, px + lbl_w, y, cb_w,
+                S(140), window,
+                reinterpret_cast<HMENU>(static_cast<INT_PTR>(kSchemaCombo)),
+                instance, nullptr));
+        SendMessageW(state->schema_combo, CB_ADDSTRING, 0,
+                     reinterpret_cast<LPARAM>(L"小鹤音形"));
+        SendMessageW(state->schema_combo, CB_ADDSTRING, 0,
+                     reinterpret_cast<LPARAM>(L"小鹤双拼"));
+        SendMessageW(state->schema_combo, CB_ADDSTRING, 0,
+                     reinterpret_cast<LPARAM>(L"风语全拼"));
+
+        AddTabControl(
+            state, 0,
+            CreateWindowW(L"STATIC", L"中文简繁：", WS_CHILD, col2_x, y + S(3),
+                          lbl_w, S(22), window, nullptr, instance, nullptr));
+        state->script_combo = AddTabControl(
+            state, 0,
+            CreateWindowW(
+                L"COMBOBOX", L"",
+                WS_CHILD | WS_TABSTOP | CBS_DROPDOWNLIST, col2_x + lbl_w, y,
+                cb_w, S(120), window,
+                reinterpret_cast<HMENU>(static_cast<INT_PTR>(kScriptCombo)),
+                instance, nullptr));
+        SendMessageW(state->script_combo, CB_ADDSTRING, 0,
+                     reinterpret_cast<LPARAM>(L"简体中文"));
+        SendMessageW(state->script_combo, CB_ADDSTRING, 0,
+                     reinterpret_cast<LPARAM>(L"繁体中文"));
+
+        y += S(38);
+
+        AddTabControl(
+            state, 0,
+            CreateWindowW(L"STATIC", L"字符宽度：", WS_CHILD, px, y + S(3),
+                          lbl_w, S(22), window, nullptr, instance, nullptr));
+        state->width_combo = AddTabControl(
+            state, 0,
+            CreateWindowW(
+                L"COMBOBOX", L"",
+                WS_CHILD | WS_TABSTOP | CBS_DROPDOWNLIST, px + lbl_w, y, cb_w,
+                S(120), window,
+                reinterpret_cast<HMENU>(static_cast<INT_PTR>(kWidthCombo)),
+                instance, nullptr));
+        SendMessageW(state->width_combo, CB_ADDSTRING, 0,
+                     reinterpret_cast<LPARAM>(L"半角"));
+        SendMessageW(state->width_combo, CB_ADDSTRING, 0,
+                     reinterpret_cast<LPARAM>(L"全角"));
+
+        AddTabControl(
+            state, 0,
+            CreateWindowW(L"STATIC", L"标点模式：", WS_CHILD, col2_x, y + S(3),
+                          lbl_w, S(22), window, nullptr, instance, nullptr));
+        state->punct_mode_combo = AddTabControl(
+            state, 0,
+            CreateWindowW(
+                L"COMBOBOX", L"",
+                WS_CHILD | WS_TABSTOP | CBS_DROPDOWNLIST, col2_x + lbl_w, y,
+                cb_w, S(120), window,
+                reinterpret_cast<HMENU>(static_cast<INT_PTR>(kPunctModeCombo)),
+                instance, nullptr));
+        SendMessageW(state->punct_mode_combo, CB_ADDSTRING, 0,
+                     reinterpret_cast<LPARAM>(L"中文标点"));
+        SendMessageW(state->punct_mode_combo, CB_ADDSTRING, 0,
+                     reinterpret_cast<LPARAM>(L"英文标点"));
+
+        y += S(46);
+
+        HWND h_punct = AddTabControl(
+            state, 0,
+            CreateWindowW(L"STATIC", L"标点与符号转换", WS_CHILD, px, y, pw,
+                          S(22), window, nullptr, instance, nullptr));
+        heading_labels.push_back(h_punct);
+        y += S(28);
+
+        state->auto_pair_check = AddTabControl(
+            state, 0,
+            CreateWindowW(
+                L"BUTTON",
+                L"成对符号自动补全（“” ‘’ （） 【】 《》，光标回移至括号内）",
+                WS_CHILD | WS_TABSTOP | BS_AUTOCHECKBOX, px, y, pw, S(24),
+                window,
+                reinterpret_cast<HMENU>(static_cast<INT_PTR>(kAutoPairCheck)),
+                instance, nullptr));
+        y += S(34);
+
+        AddTabControl(
+            state, 0,
+            CreateWindowW(L"STATIC",
+                          L"中文标点映射（仅中文标点模式下生效）：", WS_CHILD,
+                          px, y, pw, S(22), window, nullptr, instance,
+                          nullptr));
+        y += S(28);
+
+        const int map_col_w = S(220);
+        const int map_col2_x = px + map_col_w + S(24);
+        state->punct_bracket_check = AddTabControl(
+            state, 0,
+            CreateWindowW(
+                L"BUTTON", L"[ ] 输出【】",
+                WS_CHILD | WS_TABSTOP | BS_AUTOCHECKBOX, px, y, map_col_w,
+                S(24), window,
+                reinterpret_cast<HMENU>(
+                    static_cast<INT_PTR>(kPunctBracketCheck)),
+                instance, nullptr));
+        state->punct_angle_check = AddTabControl(
+            state, 0,
+            CreateWindowW(
+                L"BUTTON", L"< > 输出《》",
+                WS_CHILD | WS_TABSTOP | BS_AUTOCHECKBOX, map_col2_x, y,
+                map_col_w, S(24), window,
+                reinterpret_cast<HMENU>(static_cast<INT_PTR>(kPunctAngleCheck)),
+                instance, nullptr));
+        y += S(30);
+
+        state->punct_backslash_check = AddTabControl(
+            state, 0,
+            CreateWindowW(
+                L"BUTTON", L"\\ 输出、",
+                WS_CHILD | WS_TABSTOP | BS_AUTOCHECKBOX, px, y, map_col_w,
+                S(24), window,
+                reinterpret_cast<HMENU>(
+                    static_cast<INT_PTR>(kPunctBackslashCheck)),
+                instance, nullptr));
+        state->punct_caret_check = AddTabControl(
+            state, 0,
+            CreateWindowW(
+                L"BUTTON", L"^ 输出……",
+                WS_CHILD | WS_TABSTOP | BS_AUTOCHECKBOX, map_col2_x, y,
+                map_col_w, S(24), window,
+                reinterpret_cast<HMENU>(static_cast<INT_PTR>(kPunctCaretCheck)),
+                instance, nullptr));
+        y += S(30);
+
+        state->punct_underscore_check = AddTabControl(
+            state, 0,
+            CreateWindowW(
+                L"BUTTON", L"_ 输出——",
+                WS_CHILD | WS_TABSTOP | BS_AUTOCHECKBOX, px, y, map_col_w,
+                S(24), window,
+                reinterpret_cast<HMENU>(
+                    static_cast<INT_PTR>(kPunctUnderscoreCheck)),
+                instance, nullptr));
+        state->punct_yuan_check = AddTabControl(
+            state, 0,
+            CreateWindowW(
+                L"BUTTON", L"$ 输出￥",
+                WS_CHILD | WS_TABSTOP | BS_AUTOCHECKBOX, map_col2_x, y,
+                map_col_w, S(24), window,
+                reinterpret_cast<HMENU>(static_cast<INT_PTR>(kPunctYuanCheck)),
+                instance, nullptr));
+    }
+
+    // -------------------------------------------------------------------------
+    // Tab 1: Appearance & Layout
+    // -------------------------------------------------------------------------
+    {
+        int y = py;
+        HWND h_layout = AddTabControl(
+            state, 1,
+            CreateWindowW(L"STATIC", L"候选窗主题与排版", WS_CHILD, px, y, pw,
+                          S(22), window, nullptr, instance, nullptr));
+        heading_labels.push_back(h_layout);
+        y += S(30);
+
+        const int lbl_w = S(86);
+        const int cb_w = S(128);
+        const int col2_x = px + lbl_w + cb_w + S(32);
+
+        AddTabControl(
+            state, 1,
+            CreateWindowW(L"STATIC", L"候选主题：", WS_CHILD, px, y + S(3),
+                          lbl_w, S(22), window, nullptr, instance, nullptr));
+        state->theme_combo = AddTabControl(
+            state, 1,
+            CreateWindowW(
+                L"COMBOBOX", L"",
+                WS_CHILD | WS_TABSTOP | CBS_DROPDOWNLIST, px + lbl_w, y, cb_w,
+                S(120), window,
+                reinterpret_cast<HMENU>(static_cast<INT_PTR>(kThemeCombo)),
+                instance, nullptr));
+        SendMessageW(state->theme_combo, CB_ADDSTRING, 0,
+                     reinterpret_cast<LPARAM>(L"深色"));
+        SendMessageW(state->theme_combo, CB_ADDSTRING, 0,
+                     reinterpret_cast<LPARAM>(L"浅色"));
+
+        AddTabControl(
+            state, 1,
+            CreateWindowW(L"STATIC", L"候选排列：", WS_CHILD, col2_x, y + S(3),
+                          lbl_w, S(22), window, nullptr, instance, nullptr));
+        state->layout = AddTabControl(
+            state, 1,
+            CreateWindowW(
+                L"COMBOBOX", L"",
+                WS_CHILD | WS_TABSTOP | CBS_DROPDOWNLIST, col2_x + lbl_w, y,
+                cb_w, S(120), window,
+                reinterpret_cast<HMENU>(static_cast<INT_PTR>(kLayoutCombo)),
+                instance, nullptr));
+        SendMessageW(state->layout, CB_ADDSTRING, 0,
+                     reinterpret_cast<LPARAM>(L"横排"));
+        SendMessageW(state->layout, CB_ADDSTRING, 0,
+                     reinterpret_cast<LPARAM>(L"竖排"));
+
+        y += S(38);
+
+        AddTabControl(
+            state, 1,
+            CreateWindowW(L"STATIC", L"布局密度：", WS_CHILD, px, y + S(3),
+                          lbl_w, S(22), window, nullptr, instance, nullptr));
+        state->density = AddTabControl(
+            state, 1,
+            CreateWindowW(
+                L"COMBOBOX", L"",
+                WS_CHILD | WS_TABSTOP | CBS_DROPDOWNLIST, px + lbl_w, y, cb_w,
+                S(120), window,
+                reinterpret_cast<HMENU>(static_cast<INT_PTR>(kDensityCombo)),
+                instance, nullptr));
+        SendMessageW(state->density, CB_ADDSTRING, 0,
+                     reinterpret_cast<LPARAM>(L"紧凑"));
+        SendMessageW(state->density, CB_ADDSTRING, 0,
+                     reinterpret_cast<LPARAM>(L"标准"));
+        SendMessageW(state->density, CB_ADDSTRING, 0,
+                     reinterpret_cast<LPARAM>(L"宽松"));
+
+        AddTabControl(
+            state, 1,
+            CreateWindowW(L"STATIC", L"圆角(0-20)：", WS_CHILD, col2_x, y + S(3),
+                          lbl_w, S(22), window, nullptr, instance, nullptr));
+        state->corner_radius = AddTabControl(
+            state, 1,
+            CreateWindowExW(
+                WS_EX_CLIENTEDGE, L"EDIT", L"8",
+                WS_CHILD | WS_TABSTOP | ES_NUMBER, col2_x + lbl_w, y, S(64),
+                S(24), window,
+                reinterpret_cast<HMENU>(
+                    static_cast<INT_PTR>(kCornerRadiusEdit)),
+                instance, nullptr));
+
+        const int pad_x = col2_x + lbl_w + S(82);
+        AddTabControl(
+            state, 1,
+            CreateWindowW(L"STATIC", L"边距(0-16)：", WS_CHILD, pad_x, y + S(3),
+                          lbl_w, S(22), window, nullptr, instance, nullptr));
+        state->panel_padding = AddTabControl(
+            state, 1,
+            CreateWindowExW(
+                WS_EX_CLIENTEDGE, L"EDIT", L"4",
+                WS_CHILD | WS_TABSTOP | ES_NUMBER, pad_x + lbl_w, y, S(64),
+                S(24), window,
+                reinterpret_cast<HMENU>(
+                    static_cast<INT_PTR>(kPanelPaddingEdit)),
+                instance, nullptr));
+
+        y += S(48);
+
+        HWND h_font = AddTabControl(
+            state, 1,
+            CreateWindowW(L"STATIC", L"候选字体", WS_CHILD, px, y, pw, S(22),
+                          window, nullptr, instance, nullptr));
+        heading_labels.push_back(h_font);
+        y += S(30);
+
+        const int font_combo_w = S(260);
+        const int pick_w = S(72);
+
+        AddTabControl(
+            state, 1,
+            CreateWindowW(L"STATIC", L"中文字体：", WS_CHILD, px, y + S(3),
+                          lbl_w, S(22), window, nullptr, instance, nullptr));
+        state->chinese_font = AddTabControl(
+            state, 1,
+            CreateWindowW(
+                L"COMBOBOX", L"",
+                WS_CHILD | WS_TABSTOP | WS_VSCROLL | CBS_DROPDOWN |
+                    CBS_AUTOHSCROLL,
+                px + lbl_w, y, font_combo_w, S(180), window,
+                reinterpret_cast<HMENU>(
+                    static_cast<INT_PTR>(kChineseFontCombo)),
+                instance, nullptr));
+        for (const wchar_t *face : {L"Microsoft YaHei UI", L"SimHei", L"SimSun",
+                                    L"KaiTi", L"FangSong", L"DengXian",
+                                    L"Noto Sans SC"}) {
+            SendMessageW(state->chinese_font, CB_ADDSTRING, 0,
+                         reinterpret_cast<LPARAM>(face));
+        }
+        AddTabControl(
+            state, 1,
+            CreateWindowW(
+                L"BUTTON", L"选择...", WS_CHILD | WS_TABSTOP,
+                px + lbl_w + font_combo_w + S(8), y, pick_w, S(26), window,
+                reinterpret_cast<HMENU>(static_cast<INT_PTR>(kChineseFontPick)),
+                instance, nullptr));
+
+        y += S(38);
+
+        AddTabControl(
+            state, 1,
+            CreateWindowW(L"STATIC", L"英文字体：", WS_CHILD, px, y + S(3),
+                          lbl_w, S(22), window, nullptr, instance, nullptr));
+        state->english_font = AddTabControl(
+            state, 1,
+            CreateWindowW(
+                L"COMBOBOX", L"",
+                WS_CHILD | WS_TABSTOP | WS_VSCROLL | CBS_DROPDOWN |
+                    CBS_AUTOHSCROLL,
+                px + lbl_w, y, font_combo_w, S(180), window,
+                reinterpret_cast<HMENU>(
+                    static_cast<INT_PTR>(kEnglishFontCombo)),
+                instance, nullptr));
+        for (const wchar_t *face : {L"Segoe UI", L"Consolas", L"Cascadia Mono",
+                                    L"Arial", L"Calibri", L"Inter",
+                                    L"JetBrains Mono"}) {
+            SendMessageW(state->english_font, CB_ADDSTRING, 0,
+                         reinterpret_cast<LPARAM>(face));
+        }
+        AddTabControl(
+            state, 1,
+            CreateWindowW(
+                L"BUTTON", L"选择...", WS_CHILD | WS_TABSTOP,
+                px + lbl_w + font_combo_w + S(8), y, pick_w, S(26), window,
+                reinterpret_cast<HMENU>(static_cast<INT_PTR>(kEnglishFontPick)),
+                instance, nullptr));
+
+        y += S(36);
+        AddTabControl(
+            state, 1,
+            CreateWindowW(
+                L"STATIC",
+                L"提示：候选词、编码注释与序号会按字符类型分别采用中文字体与英文字体渲染。",
+                WS_CHILD, px, y, pw, S(22), window, nullptr, instance,
+                nullptr));
+    }
+
+    // -------------------------------------------------------------------------
+    // Tab 2: App Rules
+    // -------------------------------------------------------------------------
+    {
+        int y = py;
+        state->remember_app_check = AddTabControl(
+            state, 2,
+            CreateWindowW(
+                L"BUTTON",
+                L"按应用记忆上次中英状态（切换窗口时恢复该应用上次状态）",
+                WS_CHILD | WS_TABSTOP | BS_AUTOCHECKBOX, px, y, pw, S(24),
+                window,
+                reinterpret_cast<HMENU>(
+                    static_cast<INT_PTR>(kRememberAppCheck)),
+                instance, nullptr));
+        y += S(32);
+
+        HWND h_rules = AddTabControl(
+            state, 2,
+            CreateWindowW(
+                L"STATIC",
+                L"应用默认模式规则（自定义规则保存在 app_rules.tsv，优先于内置规则）",
+                WS_CHILD, px, y, pw, S(22), window, nullptr, instance,
+                nullptr));
+        heading_labels.push_back(h_rules);
+        y += S(26);
+
+        const int list_h = S(240);
+        state->rules_list = AddTabControl(
+            state, 2,
+            CreateWindowExW(
+                WS_EX_CLIENTEDGE, WC_LISTVIEWW, L"",
+                WS_CHILD | WS_TABSTOP | LVS_REPORT | LVS_SINGLESEL |
+                    LVS_SHOWSELALWAYS,
+                px, y, pw, list_h, window,
+                reinterpret_cast<HMENU>(static_cast<INT_PTR>(kRulesList)),
+                instance, nullptr));
+        ListView_SetExtendedListViewStyle(
+            state->rules_list, LVS_EX_FULLROWSELECT | LVS_EX_GRIDLINES);
+        SetWindowTheme(state->rules_list, L"Explorer", nullptr);
+
+        LVCOLUMNW col{};
+        col.mask = LVCF_TEXT | LVCF_WIDTH | LVCF_SUBITEM;
+        col.iSubItem = 0;
+        col.pszText = const_cast<wchar_t *>(L"应用进程名");
+        col.cx = S(340);
+        SendMessageW(state->rules_list, LVM_INSERTCOLUMNW,
+                     static_cast<WPARAM>(col.iSubItem),
+                     reinterpret_cast<LPARAM>(&col));
+        col.iSubItem = 1;
+        col.pszText = const_cast<wchar_t *>(L"默认模式");
+        col.cx = S(140);
+        SendMessageW(state->rules_list, LVM_INSERTCOLUMNW,
+                     static_cast<WPARAM>(col.iSubItem),
+                     reinterpret_cast<LPARAM>(&col));
+        col.iSubItem = 2;
+        col.pszText = const_cast<wchar_t *>(L"来源");
+        col.cx = S(150);
+        SendMessageW(state->rules_list, LVM_INSERTCOLUMNW,
+                     static_cast<WPARAM>(col.iSubItem),
+                     reinterpret_cast<LPARAM>(&col));
+
+        y += list_h + S(12);
+
+        AddTabControl(
+            state, 2,
+            CreateWindowW(L"STATIC", L"进程名：", WS_CHILD, px, y + S(3), S(56),
+                          S(22), window, nullptr, instance, nullptr));
+        state->rule_process = AddTabControl(
+            state, 2,
+            CreateWindowExW(
+                WS_EX_CLIENTEDGE, L"EDIT", L"",
+                WS_CHILD | WS_TABSTOP | ES_AUTOHSCROLL, px + S(58), y, S(196),
+                S(24), window,
+                reinterpret_cast<HMENU>(static_cast<INT_PTR>(kRuleProcessEdit)),
+                instance, nullptr));
+        HWND current_btn = AddTabControl(
+            state, 2,
+            CreateWindowW(
+                L"BUTTON", L"当前应用", WS_CHILD | WS_TABSTOP, px + S(260), y,
+                S(74), S(26), window,
+                reinterpret_cast<HMENU>(
+                    static_cast<INT_PTR>(kRuleCurrentAppBtn)),
+                instance, nullptr));
+        if (state->current_process.empty()) {
+            EnableWindow(current_btn, FALSE);
+        }
+
+        state->rule_mode = AddTabControl(
+            state, 2,
+            CreateWindowW(
+                L"COMBOBOX", L"",
+                WS_CHILD | WS_TABSTOP | CBS_DROPDOWNLIST, px + S(340), y,
+                S(80), S(100), window,
+                reinterpret_cast<HMENU>(static_cast<INT_PTR>(kRuleModeCombo)),
+                instance, nullptr));
+        SendMessageW(state->rule_mode, CB_ADDSTRING, 0,
+                     reinterpret_cast<LPARAM>(L"英文"));
+        SendMessageW(state->rule_mode, CB_ADDSTRING, 0,
+                     reinterpret_cast<LPARAM>(L"中文"));
+        SendMessageW(state->rule_mode, CB_SETCURSEL, 0, 0);
+
+        AddTabControl(
+            state, 2,
+            CreateWindowW(
+                L"BUTTON", L"添加/更新", WS_CHILD | WS_TABSTOP, px + S(428), y,
+                S(92), S(26), window,
+                reinterpret_cast<HMENU>(
+                    static_cast<INT_PTR>(kRuleAddUpdateBtn)),
+                instance, nullptr));
+        state->rule_delete = AddTabControl(
+            state, 2,
+            CreateWindowW(
+                L"BUTTON", L"删除自定义", WS_CHILD | WS_TABSTOP, px + S(526),
+                y, S(98), S(26), window,
+                reinterpret_cast<HMENU>(static_cast<INT_PTR>(kRuleDeleteBtn)),
+                instance, nullptr));
+    }
+
+    // -------------------------------------------------------------------------
+    // Tab 3: Data Sync
+    // -------------------------------------------------------------------------
+    {
+        int y = py;
+        const std::wstring sync_section_title =
+            L"多端数据同步（选择网盘 / Syncthing 目录，本机分片 ID：" +
+            Utf8ToWideString(DeviceId()) + L"）";
+        HWND h_sync = AddTabControl(
+            state, 3,
+            CreateWindowW(L"STATIC", sync_section_title.c_str(), WS_CHILD, px,
+                          y, pw, S(22), window, nullptr, instance, nullptr));
+        heading_labels.push_back(h_sync);
+        y += S(30);
+
+        const int sync_btn_w = S(96);
+        const int sync_edit_w = pw - sync_btn_w * 2 - S(16);
+        state->sync_dir_edit = AddTabControl(
+            state, 3,
+            CreateWindowExW(
+                WS_EX_CLIENTEDGE, L"EDIT", L"",
+                WS_CHILD | WS_TABSTOP | ES_AUTOHSCROLL | ES_READONLY, px, y,
+                sync_edit_w, S(25), window,
+                reinterpret_cast<HMENU>(static_cast<INT_PTR>(kSyncDirEdit)),
+                instance, nullptr));
+        AddTabControl(
+            state, 3,
+            CreateWindowW(
+                L"BUTTON", L"选择目录...", WS_CHILD | WS_TABSTOP,
+                px + sync_edit_w + S(8), y, sync_btn_w, S(26), window,
+                reinterpret_cast<HMENU>(static_cast<INT_PTR>(kSyncDirPickBtn)),
+                instance, nullptr));
+        AddTabControl(
+            state, 3,
+            CreateWindowW(
+                L"BUTTON", L"恢复默认", WS_CHILD | WS_TABSTOP,
+                px + sync_edit_w + sync_btn_w + S(16), y, sync_btn_w, S(26),
+                window,
+                reinterpret_cast<HMENU>(static_cast<INT_PTR>(kSyncDirResetBtn)),
+                instance, nullptr));
+
+        y += S(40);
+        HWND h_sync_notes = AddTabControl(
+            state, 3,
+            CreateWindowW(L"STATIC", L"同步说明", WS_CHILD, px, y, pw, S(22),
+                          window, nullptr, instance, nullptr));
+        heading_labels.push_back(h_sync_notes);
+        y += S(28);
+
+        AddTabControl(
+            state, 3,
+            CreateWindowW(
+                L"STATIC",
+                L"• 词频按设备分片存储，并采用 30 天半衰期指数衰减，多端各自写入互不冲突。",
+                WS_CHILD, px, y, pw, S(22), window, nullptr, instance,
+                nullptr));
+        y += S(24);
+        AddTabControl(
+            state, 3,
+            CreateWindowW(
+                L"STATIC",
+                L"• 切换目录时自动迁移并按最新时间合并 custom_words.tsv 与应用规则。",
+                WS_CHILD, px, y, pw, S(22), window, nullptr, instance,
+                nullptr));
+        y += S(24);
+        AddTabControl(
+            state, 3,
+            CreateWindowW(
+                L"STATIC",
+                L"• 若使用 Syncthing，建议在忽略规则中排除 *.lock 与 *.tmp 临时文件。",
+                WS_CHILD, px, y, pw, S(22), window, nullptr, instance,
+                nullptr));
+    }
+
+    // -------------------------------------------------------------------------
+    // Shared Footer (Status + Action Buttons)
+    // -------------------------------------------------------------------------
+    const int status_y = S(kClientHeight - kMargin - 60);
     state->status = CreateWindowW(
         L"STATIC", L"修改后点击“保存并应用”立即生效。",
-        WS_CHILD | WS_VISIBLE, left, y, content_w, S(22), window,
+        WS_CHILD | WS_VISIBLE, left, status_y, content_w, S(22), window,
         reinterpret_cast<HMENU>(static_cast<INT_PTR>(kStatusLabel)), instance,
         nullptr);
 
-    // Bottom buttons
     const int btn_y = S(kClientHeight - kMargin - 30);
     CreateWindowW(
-        L"BUTTON", L"恢复默认外观", WS_CHILD | WS_VISIBLE | WS_TABSTOP, left,
-        btn_y, S(120), S(30), window,
-        reinterpret_cast<HMENU>(static_cast<INT_PTR>(kResetAppearanceBtn)),
+        L"BUTTON", L"恢复默认设置", WS_CHILD | WS_VISIBLE | WS_TABSTOP, left,
+        btn_y, S(124), S(30), window,
+        reinterpret_cast<HMENU>(static_cast<INT_PTR>(kResetDefaultsBtn)),
         instance, nullptr);
     CreateWindowW(
         L"BUTTON", L"保存并应用",
@@ -656,14 +1159,13 @@ void CreateDialogControls(HWND window, DialogState *state) {
         nullptr);
 
     ApplyFontToChildren(window, state->font);
-    SendMessageW(h1, WM_SETFONT, reinterpret_cast<WPARAM>(state->heading_font),
-                 TRUE);
-    SendMessageW(h2, WM_SETFONT, reinterpret_cast<WPARAM>(state->heading_font),
-                 TRUE);
-    SendMessageW(h3, WM_SETFONT, reinterpret_cast<WPARAM>(state->heading_font),
-                 TRUE);
-    PopulateAppearanceControls(state);
+    for (HWND heading : heading_labels) {
+        SendMessageW(heading, WM_SETFONT,
+                     reinterpret_cast<WPARAM>(state->heading_font), TRUE);
+    }
+    PopulateControls(state);
     RefreshRulesList(state);
+    ShowTab(state, 0);
 }
 
 LRESULT CALLBACK DialogWindowProc(HWND window, UINT message, WPARAM wparam,
@@ -698,6 +1200,13 @@ LRESULT CALLBACK DialogWindowProc(HWND window, UINT message, WPARAM wparam,
 
     case WM_NOTIFY: {
         const auto *hdr = reinterpret_cast<const NMHDR *>(lparam);
+        if (hdr && hdr->idFrom == kTabControl && hdr->code == TCN_SELCHANGE) {
+            const int sel = TabCtrl_GetCurSel(state->tab);
+            if (sel >= 0 && sel < 4) {
+                ShowTab(state, sel);
+            }
+            return 0;
+        }
         if (hdr && hdr->idFrom == kRulesList && hdr->code == LVN_ITEMCHANGED) {
             const auto *lv = reinterpret_cast<const NMLISTVIEW *>(lparam);
             if ((lv->uNewState & LVIS_SELECTED) && lv->iItem >= 0 &&
@@ -714,6 +1223,11 @@ LRESULT CALLBACK DialogWindowProc(HWND window, UINT message, WPARAM wparam,
 
     case WM_COMMAND: {
         const int id = LOWORD(wparam);
+        const int code = HIWORD(wparam);
+        if (id == kPunctModeCombo && code == CBN_SELCHANGE) {
+            UpdatePunctuationCheckboxStates(state);
+            return 0;
+        }
         if (id == kChineseFontPick) {
             std::wstring chosen;
             if (PickFontName(window, ControlText(state->chinese_font), &chosen)) {
@@ -800,10 +1314,18 @@ LRESULT CALLBACK DialogWindowProc(HWND window, UINT message, WPARAM wparam,
             SetStatus(state, L"已恢复默认本地目录，点击“保存并应用”生效。", false);
             return 0;
         }
-        if (id == kResetAppearanceBtn) {
+        if (id == kResetDefaultsBtn) {
+            state->schema = "flypyShape";
+            state->traditional = false;
+            state->full_width = false;
+            state->ascii_punctuation = false;
+            state->auto_pair = false;
+            state->punctuation = PunctuationSettings{};
+            state->light_theme = false;
             state->appearance = CandidateAppearance{};
-            PopulateAppearanceControls(state);
-            SetStatus(state, L"已重置为默认外观，点击“保存并应用”生效。", false);
+            PopulateControls(state);
+            SetStatus(state, L"已重置为默认输入与外观设置，点击“保存并应用”生效。",
+                      false);
             return 0;
         }
         if (id == kSaveBtn || id == IDOK) {
@@ -882,7 +1404,8 @@ private:
 AppearanceSettingsResult ShowAppearanceSettingsDialog(
     HWND owner, std::string_view current_process) {
     CommonControlsActivation activation;
-    INITCOMMONCONTROLSEX controls{sizeof(controls), ICC_LISTVIEW_CLASSES};
+    INITCOMMONCONTROLSEX controls{sizeof(controls),
+                                 ICC_TAB_CLASSES | ICC_LISTVIEW_CLASSES};
     InitCommonControlsEx(&controls);
 
     if (!EnsureDialogClass()) {
@@ -893,8 +1416,14 @@ AppearanceSettingsResult ShowAppearanceSettingsDialog(
 
     DialogState state;
     state.current_process = NormalizeProcessName(current_process);
-    state.appearance = ReadCandidateAppearance();
+    state.schema = ConfiguredSchema();
+    state.traditional = Traditional();
+    state.full_width = FullWidth();
+    state.ascii_punctuation = AsciiPunctuation();
     state.auto_pair = AutoPairPunctuation();
+    state.punctuation = ReadPunctuationSettings();
+    state.light_theme = CandidateLightTheme();
+    state.appearance = ReadCandidateAppearance();
     state.remember_app = RememberAppMode();
     state.initial_sync_dir = CustomSyncDirectory();
     state.sync_dir = state.initial_sync_dir;
@@ -914,10 +1443,9 @@ AppearanceSettingsResult ShowAppearanceSettingsDialog(
     AdjustWindowRectExForDpi(&frame, style, FALSE, ex_style, state.dpi);
 
     const HWND window = CreateWindowExW(
-        ex_style, kDialogClass, L"风语输入法 — 外观与应用规则设置", style,
-        CW_USEDEFAULT, CW_USEDEFAULT, frame.right - frame.left,
-        frame.bottom - frame.top, owner, nullptr, GetModuleHandleW(nullptr),
-        &state);
+        ex_style, kDialogClass, L"风语输入法设置", style, CW_USEDEFAULT,
+        CW_USEDEFAULT, frame.right - frame.left, frame.bottom - frame.top, owner,
+        nullptr, GetModuleHandleW(nullptr), &state);
     if (!window) return AppearanceSettingsResult::Cancelled;
 
     RECT owner_bounds{};
