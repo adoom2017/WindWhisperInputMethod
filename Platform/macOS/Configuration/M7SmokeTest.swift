@@ -84,6 +84,9 @@ enum M7SmokeTest {
             $0.punctuationConversions = [.angle, .yuan]
             $0.usesSimplifiedChinese = false
             $0.rememberAppInputMode = false
+            $0.contextRecommendationEnabled = false
+            $0.contextSentenceCompositionEnabled = false
+            $0.contextNextWordPredictionEnabled = false
             $0.candidateOrientation = .vertical
             $0.colorScheme = .dark
             $0.candidateLayoutDensity = .compact
@@ -101,6 +104,9 @@ enum M7SmokeTest {
             punctuationConversions: [.angle, .yuan],
             usesSimplifiedChinese: false,
             rememberAppInputMode: false,
+            contextRecommendationEnabled: false,
+            contextSentenceCompositionEnabled: false,
+            contextNextWordPredictionEnabled: false,
             candidateOrientation: .vertical,
             colorScheme: .dark,
             candidateLayoutDensity: .compact,

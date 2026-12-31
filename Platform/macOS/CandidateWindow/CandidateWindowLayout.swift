@@ -80,11 +80,14 @@ enum CandidateHorizontalLayout {
         var minimumWidths = [CGFloat]()
         let desiredWidths = model.entries.enumerated().map { index, entry in
             let textWidth = typography.measure(entry.text, role: .primary).width
+            let starChrome = entry.isRecommended
+                ? CandidateWindowTheme.recommendedStarGap + CandidateWindowTheme.recommendedStarWidth
+                : 0
             let commentWidth = entry.comment.map { typography.measure($0, role: .comment).width } ?? 0
             let commentGap: CGFloat = commentWidth > 0 ? CandidateWindowTheme.commentGap : 0
             let desired = min(
                 max(
-                    contentChromeWidth + textWidth + commentGap + commentWidth,
+                    contentChromeWidth + textWidth + starChrome + commentGap + commentWidth,
                     theme.minimumCandidateWidth
                 ),
                 theme.maximumCandidateWidth
@@ -213,8 +216,11 @@ enum CandidateVerticalLayout {
         let contentChromeWidth = theme.contentChromeWidth
         let desiredEntryWidth = model.entries.map { entry in
             let textWidth = typography.measure(entry.text, role: .primary).width
+            let starChrome = entry.isRecommended
+                ? CandidateWindowTheme.recommendedStarGap + CandidateWindowTheme.recommendedStarWidth
+                : 0
             let commentWidth = entry.comment.map { typography.measure($0, role: .comment).width } ?? 0
-            return contentChromeWidth + textWidth
+            return contentChromeWidth + textWidth + starChrome
                 + (commentWidth > 0 ? CandidateWindowTheme.commentGap : 0) + commentWidth
         }.max() ?? 0
         let desiredPreeditWidth: CGFloat

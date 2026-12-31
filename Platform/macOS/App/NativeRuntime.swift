@@ -100,6 +100,7 @@ final class NativeRuntime: @unchecked Sendable {
             self.userDataWatcher = UserDataDirectoryWatcher(directory: service.paths.userData) { [weak service] in
                 service?.reloadUserFrequency()
             }
+            ContextModelManager.shared.warmUpIfEnabled()
             logger.notice("windwhisper input engine is ready")
             return true
         } catch {

@@ -215,6 +215,8 @@ struct CandidateWindowTheme: Equatable, Sendable {
     static let shortcutWidth: CGFloat = 10
     static let shortcutGap: CGFloat = 5
     static let commentGap: CGFloat = 6
+    static let recommendedStarWidth: CGFloat = 12
+    static let recommendedStarGap: CGFloat = 3
     static let highlightCornerRadius: CGFloat = 5
 
     var typography: CandidateWindowTypography {
@@ -365,6 +367,7 @@ enum FengYuPalette {
     static let highlightFill = dynamic(light: 0xE4EDF1, dark: 0x33434D)
     static let highlightFillStrong = dynamic(light: 0xCCDDE6, dark: 0x3F5664)
     static let highlightText = dynamic(light: 0x163F55, dark: 0xE3EEF4)
+    static let recommendedStar = dynamic(light: 0x625CE6, dark: 0x8F8AFF)
 
     private static func dynamic(light: UInt32, dark: UInt32, alpha: CGFloat = 1) -> NSColor {
         NSColor(name: nil) { appearance in

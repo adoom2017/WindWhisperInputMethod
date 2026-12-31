@@ -35,6 +35,11 @@
 
 应用代码由项目维护者编写，使用 Apple InputMethodKit、AppKit 和 Swift 系统框架。
 
+## 本机上文推理模型与运行时
+
+- **Zhiyi zhen-mini-E15M (`laya.mini.w4.onnx`)**：位于 `Resources/ContextModel/`，源自 [zhiyi-ime/zhiyi-zhen-mini-E15M](https://huggingface.co/zhiyi-ime/zhiyi-zhen-mini-E15M)（基于 `jhu-clsp/mmBERT-small`），遵循 **Apache-2.0** 许可证（原文见 `Resources/ContextModel/LICENSE`）。
+- **Microsoft ONNX Runtime (`libonnxruntime.dylib`)**：位于 `Vendor/onnxruntime/`，按 **MIT** 许可证使用（原文见 `Vendor/onnxruntime/LICENSE`）。
+
 ## 风语图标
 
 应用图标、输入法菜单图标和切换器图标均为风语原创资源。

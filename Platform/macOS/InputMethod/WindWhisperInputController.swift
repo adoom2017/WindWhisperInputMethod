@@ -15,6 +15,10 @@ final class WindWhisperInputController: IMKInputController, @unchecked Sendable 
     private var didLogSessionError = false
     private var settingsObservers = [NSObjectProtocol]()
     private let candidateWindowUpdateGate = CandidateWindowUpdateGate()
+    private let contextReader = ContextReader()
+    private var activePredictions = [String]()
+    private var predictionHighlightIndex = -1
+    private var predictionGeneration: UInt64 = 0
     @MainActor private lazy var candidateWindow = CandidateWindowCoordinator { [weak self] action in
         self?.handleCandidateWindowAction(action)
     }
@@ -100,6 +104,8 @@ final class WindWhisperInputController: IMKInputController, @unchecked Sendable 
         lastModifierFlags = Self.currentCapsLockFlags()
         ensureSession()
         session?.noteHostText("")
+        contextReader.resetFallbackContext()
+        dismissPredictions()
         applyAppInputModeOnActivation(client: inputClient)
         logger.debug("Input session activated")
     }
@@ -110,6 +116,9 @@ final class WindWhisperInputController: IMKInputController, @unchecked Sendable 
         }
         finishComposition()
         session?.noteHostText("")
+        contextReader.resetFallbackContext()
+        ContextModelManager.shared.cancelComposition()
+        dismissPredictions()
         hideInputModeIndicator()
         inputClient = nil
         logger.debug("Input session deactivated")
@@ -117,6 +126,8 @@ final class WindWhisperInputController: IMKInputController, @unchecked Sendable 
 
     override func inputControllerWillClose() {
         finishComposition()
+        ContextModelManager.shared.cancelComposition()
+        dismissPredictions()
         hideCandidateWindow()
         hideInputModeIndicator()
         removeSettingsObservers()
@@ -149,6 +160,7 @@ final class WindWhisperInputController: IMKInputController, @unchecked Sendable 
             return handleModifierFlagsChanged(event, session: session, client: client)
         }
         guard let mappedKey = KeyMapper.map(event) else {
+            dismissPredictions()
             session?.noteHostText("")
             return false
         }
@@ -156,21 +168,44 @@ final class WindWhisperInputController: IMKInputController, @unchecked Sendable 
             logger.debug("Key passed through because no input session is available")
             return false
         }
+        if !activePredictions.isEmpty, !hasMarkedText {
+            if handlePredictionKeyDown(mappedKey, event: event, client: client) {
+                return true
+            }
+        }
+        let wasComposing = hasMarkedText
         let previousASCIIMode = session.option("ascii_mode")
         guard session.process(keyCode: mappedKey.keyCode, modifierMask: mappedKey.modifierMask) else {
+            if !wasComposing {
+                contextReader.resetFallbackContext()
+            }
             Self.notePassThroughKey(mappedKey, in: session)
             return false
         }
 
         do {
-            let snapshot = try session.readSnapshot()
+            var snapshot = try session.readSnapshot()
+            let shouldPredict = Self.isCandidateCommitKey(
+                keyCode: mappedKey.keyCode,
+                modifierMask: mappedKey.modifierMask,
+                wasComposing: wasComposing,
+                snapshot: snapshot
+            )
+            snapshot = applyContextModelsIfComposing(snapshot, session: session, client: client)
             apply(snapshot, to: client)
+            if shouldPredict, let committed = snapshot.commitText, !committed.isEmpty {
+                contextReader.recordCommittedText(committed)
+                if FengYuSettingsStore.shared.snapshot.contextNextWordPredictionEnabled {
+                    triggerNextWordPrediction(client: client)
+                }
+            }
             if let previousASCIIMode,
                 let indicatorState = InputModeIndicatorTransition.state(
                     before: previousASCIIMode,
                     after: snapshot.status.isASCIIMode
                 )
             {
+                dismissPredictions()
                 AppInputModeCoordinator.shared.recordModeChange(
                     bundleIdentifier: client.bundleIdentifier(),
                     isASCIIMode: snapshot.status.isASCIIMode,
@@ -181,6 +216,8 @@ final class WindWhisperInputController: IMKInputController, @unchecked Sendable 
         } catch {
             logger.error("Unable to update composition: \(error.localizedDescription, privacy: .public)")
             session.clearComposition()
+            ContextModelManager.shared.cancelComposition()
+            dismissPredictions()
             hasMarkedText = ClientUpdater.clearMarkedText(in: client)
             hideCandidateWindow()
         }
@@ -443,6 +480,15 @@ final class WindWhisperInputController: IMKInputController, @unchecked Sendable 
         }
 
         let accepted: Bool
+        if !activePredictions.isEmpty, !hasMarkedText {
+            switch action {
+            case .selectCandidate(let index):
+                commitPrediction(at: index, client: client)
+                return
+            case .page:
+                return
+            }
+        }
         switch action {
         case .selectCandidate(let index):
             accepted = session.selectCandidate(at: index)
@@ -454,7 +500,19 @@ final class WindWhisperInputController: IMKInputController, @unchecked Sendable 
         }
 
         do {
-            apply(try session.readSnapshot(), to: client)
+            let snapshot = try session.readSnapshot()
+            apply(snapshot, to: client)
+            if case .selectCandidate = action,
+               snapshot.composition == nil,
+               !snapshot.status.isASCIIMode,
+               let committed = snapshot.commitText,
+               !committed.isEmpty
+            {
+                contextReader.recordCommittedText(committed)
+                if FengYuSettingsStore.shared.snapshot.contextNextWordPredictionEnabled {
+                    triggerNextWordPrediction(client: client)
+                }
+            }
         } catch {
             logger.error("Unable to apply candidate selection: \(error.localizedDescription, privacy: .public)")
             session.clearComposition()
@@ -488,6 +546,255 @@ final class WindWhisperInputController: IMKInputController, @unchecked Sendable 
                 return
             }
             self.candidateWindow.hide()
+        }
+    }
+
+    private func applyContextModelsIfComposing(
+        _ snapshot: InputSnapshot,
+        session: InputSession,
+        client: IMKTextInput
+    ) -> InputSnapshot {
+        guard snapshot.composition != nil else {
+            ContextModelManager.shared.cancelComposition()
+            return snapshot
+        }
+        dismissPredictions(keepingWindowIfComposing: true)
+
+        let settings = FengYuSettingsStore.shared.snapshot
+        guard settings.contextRecommendationEnabled || settings.contextSentenceCompositionEnabled else {
+            return snapshot
+        }
+
+        let info = session.compositionContextInfo()
+        guard !info.isSpecialMode, !info.candidates.isEmpty else {
+            return snapshot
+        }
+        let skipRerankForCustom = (info.schema == .flypy && info.firstCandidateIsCustom)
+
+        let contextSnap = contextReader.readContext(from: client, readRight: false)
+        guard !contextSnap.isSecureOrRestricted else {
+            return snapshot
+        }
+
+        var workingSnapshot = snapshot
+        if settings.contextRecommendationEnabled, !skipRerankForCustom, info.candidates.count >= 2 {
+            let syllables = info.pinyinUnits.map(\.syllable)
+            if let result = ContextModelManager.shared.rerankIfLoaded(
+                context: contextSnap.left,
+                syllables: syllables,
+                candidates: info.candidates,
+                isTraditional: info.isTraditional
+            ) {
+                var changed = false
+                if result.promoted {
+                    changed = session.applyContextualRecommendation(
+                        text: result.topCandidate,
+                        insertIfMissing: false,
+                        expectedGeneration: info.queryGeneration
+                    )
+                } else if result.isRecommended {
+                    changed = session.markTopCandidateRecommended(
+                        expectedGeneration: info.queryGeneration
+                    )
+                }
+                if changed, let updated = try? session.readSnapshot() {
+                    workingSnapshot = updated
+                }
+            }
+        }
+
+        if settings.contextSentenceCompositionEnabled,
+           (info.schema == .fullPinyin || info.schema == .flypyPhonetic),
+           info.pinyinUnits.count >= 3
+        {
+            let expectedGeneration = info.queryGeneration
+            ContextModelManager.shared.scheduleComposition(
+                context: contextSnap.left,
+                units: info.pinyinUnits,
+                isTraditional: info.isTraditional,
+                generation: expectedGeneration
+            ) { [weak self] results in
+                guard let best = results?.first, !best.text.isEmpty else { return }
+                DispatchQueue.main.async {
+                    guard let self, let activeSession = self.session, let activeClient = self.inputClient else {
+                        return
+                    }
+                    let changed = activeSession.applyContextualRecommendation(
+                        text: best.text,
+                        insertIfMissing: true,
+                        expectedGeneration: expectedGeneration
+                    )
+                    guard changed,
+                          let updatedSnapshot = try? activeSession.readSnapshot(),
+                          updatedSnapshot.composition != nil
+                    else {
+                        return
+                    }
+                    self.updateCandidateWindow(snapshot: updatedSnapshot, client: activeClient)
+                }
+            }
+        }
+
+        return workingSnapshot
+    }
+
+    private static func isCandidateCommitKey(
+        keyCode: Int32,
+        modifierMask: Int32,
+        wasComposing: Bool,
+        snapshot: InputSnapshot
+    ) -> Bool {
+        guard wasComposing,
+              snapshot.composition == nil,
+              !snapshot.status.isASCIIMode,
+              keyCode != 0xFF0D, // Return commits raw English code
+              keyCode != 0xFFE1  // Shift switch commits literal code
+        else {
+            return false
+        }
+        guard modifierMask & (KeyMapper.ModifierMask.control | KeyMapper.ModifierMask.option) == 0,
+              let text = snapshot.commitText,
+              !text.isEmpty
+        else {
+            return false
+        }
+        return text.unicodeScalars.contains { scalar in
+            (scalar.value >= 0x4E00 && scalar.value <= 0x9FFF)
+                || (scalar.value >= 0x3400 && scalar.value <= 0x4DBF)
+        }
+    }
+
+    private func triggerNextWordPrediction(client: IMKTextInput) {
+        let contextSnap = contextReader.readContext(from: client, readRight: true)
+        guard !contextSnap.isSecureOrRestricted,
+              !contextSnap.left.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        else {
+            return
+        }
+        predictionGeneration &+= 1
+        let expectedGeneration = predictionGeneration
+        let settings = FengYuSettingsStore.shared.snapshot
+        ContextModelManager.shared.scheduleNextWords(
+            left: contextSnap.left,
+            right: contextSnap.right,
+            isTraditional: !settings.usesSimplifiedChinese,
+            usesASCIIPunctuation: settings.usesASCIIPunctuation,
+            generation: expectedGeneration
+        ) { [weak self] words in
+            DispatchQueue.main.async {
+                guard let self,
+                      self.predictionGeneration == expectedGeneration,
+                      !self.hasMarkedText,
+                      let activeClient = self.inputClient,
+                      !words.isEmpty
+                else {
+                    return
+                }
+                self.activePredictions = words
+                self.predictionHighlightIndex = -1
+                self.presentPredictionsWindow(client: activeClient)
+            }
+        }
+    }
+
+    private func handlePredictionKeyDown(
+        _ mappedKey: MappedKey,
+        event: NSEvent,
+        client: IMKTextInput
+    ) -> Bool {
+        if mappedKey.keyCode == 0xFF1B { // Escape
+            dismissPredictions()
+            return true
+        }
+        if mappedKey.modifierMask == 0 {
+            switch mappedKey.keyCode {
+            case 0xFF51, 0xFF52: // Left / Up
+                predictionHighlightIndex = predictionHighlightIndex < 0
+                    ? 0
+                    : max(0, predictionHighlightIndex - 1)
+                presentPredictionsWindow(client: client)
+                return true
+            case 0xFF53, 0xFF54: // Right / Down
+                predictionHighlightIndex = predictionHighlightIndex < 0
+                    ? 0
+                    : min(activePredictions.count - 1, predictionHighlightIndex + 1)
+                presentPredictionsWindow(client: client)
+                return true
+            case 0x20: // Space
+                if activePredictions.indices.contains(predictionHighlightIndex) {
+                    commitPrediction(at: predictionHighlightIndex, client: client)
+                    return true
+                }
+                dismissPredictions()
+                return false
+            case 0x31...0x35: // 1...5 (exclude numpad)
+                let index = Int(mappedKey.keyCode - 0x31)
+                if !event.modifierFlags.contains(.numericPad),
+                   activePredictions.indices.contains(index)
+                {
+                    commitPrediction(at: index, client: client)
+                    return true
+                }
+            default:
+                break
+            }
+        }
+        dismissPredictions()
+        return false
+    }
+
+    private func commitPrediction(at index: Int, client: IMKTextInput) {
+        guard activePredictions.indices.contains(index) else {
+            dismissPredictions()
+            return
+        }
+        let chosen = activePredictions[index]
+        activePredictions = []
+        predictionHighlightIndex = -1
+        client.insertText(chosen, replacementRange: NSRange(location: NSNotFound, length: NSNotFound))
+        session?.noteHostText(chosen)
+        contextReader.recordCommittedText(chosen)
+        if FengYuSettingsStore.shared.snapshot.contextNextWordPredictionEnabled {
+            triggerNextWordPrediction(client: client)
+        } else {
+            hideCandidateWindow()
+        }
+    }
+
+    private func presentPredictionsWindow(client: IMKTextInput) {
+        guard !activePredictions.isEmpty,
+              let anchorRect = CandidateAnchorResolver.anchorRect(in: client)
+        else {
+            hideCandidateWindow()
+            return
+        }
+        let menu = MenuSnapshot(
+            pageSize: activePredictions.count,
+            pageNumber: 0,
+            isLastPage: true,
+            highlightedIndex: predictionHighlightIndex,
+            candidates: activePredictions.map {
+                CandidateSnapshot(text: $0, comment: nil, isRecommended: false)
+            },
+            hasMoreCandidates: false,
+            queryGeneration: predictionGeneration,
+            isPredictionMode: true
+        )
+        presentCandidateWindow(
+            menu: menu,
+            anchorRect: anchorRect,
+            clientWindowLevel: client.windowLevel()
+        )
+    }
+
+    private func dismissPredictions(keepingWindowIfComposing: Bool = false) {
+        ContextModelManager.shared.cancelNextWords()
+        let wasActive = !activePredictions.isEmpty
+        activePredictions = []
+        predictionHighlightIndex = -1
+        predictionGeneration &+= 1
+        if wasActive && !keepingWindowIfComposing && !hasMarkedText {
+            hideCandidateWindow()
         }
     }
 

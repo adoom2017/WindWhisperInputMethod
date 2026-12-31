@@ -3,6 +3,13 @@ import Foundation
 struct CandidateSnapshot: Equatable, Sendable {
     let text: String
     let comment: String?
+    let isRecommended: Bool
+
+    init(text: String, comment: String?, isRecommended: Bool = false) {
+        self.text = text
+        self.comment = comment
+        self.isRecommended = isRecommended
+    }
 }
 
 struct CompositionSnapshot: Equatable, Sendable {
@@ -19,6 +26,7 @@ struct MenuSnapshot: Equatable, Sendable {
     let candidates: [CandidateSnapshot]
     var hasMoreCandidates: Bool = false
     var queryGeneration: UInt64 = 0
+    var isPredictionMode: Bool = false
 }
 
 struct StatusSnapshot: Equatable, Sendable {

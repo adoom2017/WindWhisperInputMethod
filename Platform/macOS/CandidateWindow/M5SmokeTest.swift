@@ -328,6 +328,35 @@ enum M5SmokeTest {
         let desiredPrimaryWidth = theme.contentChromeWidth
             + theme.typography.measure("还是一样的功能", role: .primary).width
 
+        let starredMenu = MenuSnapshot(
+            pageSize: 5,
+            pageNumber: 0,
+            isLastPage: true,
+            highlightedIndex: 0,
+            candidates: [
+                CandidateSnapshot(text: "权力", comment: nil, isRecommended: true),
+                CandidateSnapshot(text: "权利", comment: nil, isRecommended: false),
+            ]
+        )
+        let plainMenu = MenuSnapshot(
+            pageSize: 5,
+            pageNumber: 0,
+            isLastPage: true,
+            highlightedIndex: 0,
+            candidates: [
+                CandidateSnapshot(text: "权力", comment: nil, isRecommended: false),
+                CandidateSnapshot(text: "权利", comment: nil, isRecommended: false),
+            ]
+        )
+        let starredLayout = CandidateHorizontalLayout.make(
+            model: CandidateWindowModel(menu: starredMenu),
+            theme: theme
+        )
+        let plainLayout = CandidateHorizontalLayout.make(
+            model: CandidateWindowModel(menu: plainMenu),
+            theme: theme
+        )
+
         guard
             !singlePageModel.showsPagination,
             !singleHorizontal.showsPagination,
@@ -338,6 +367,7 @@ enum M5SmokeTest {
             overflowSingleHorizontal.candidateFrames.map(\.width).reduce(0, +)
                 > overflowPagedHorizontal.candidateFrames.map(\.width).reduce(0, +),
             sentenceHorizontal.candidateFrames[0].width >= desiredPrimaryWidth - 0.5,
+            starredLayout.candidateFrames[0].width > plainLayout.candidateFrames[0].width + 10,
             (singleHorizontal.candidateFrames.last?.maxX ?? 0)
                 <= singleHorizontal.size.width - theme.horizontalPadding,
             !singleVertical.showsPagination,

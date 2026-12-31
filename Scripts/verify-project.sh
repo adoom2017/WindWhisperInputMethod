@@ -128,6 +128,11 @@ verify_sha256() {
 
 verify_sha256 \
     "$project_root/Resources/fy.dict.yaml" \
-    "9166aa5dcc76560110485d1cece4fd04692aab37969c78fd7dc9633b5d043c02"
+    "3904efd2d5f1dbb2595271d7e491c35a3e6be61ce9341d3e09e4e483862b858f"
+
+if [[ ! -f "$project_root/Resources/ContextModel/laya.mini.w4.onnx" ]]; then
+    echo "Required built-in context model is missing (run Scripts/fetch-context-model.sh)." >&2
+    exit 66
+fi
 
 echo "Project metadata verified."

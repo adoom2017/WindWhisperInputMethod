@@ -63,6 +63,8 @@ enum MaintenanceCommand {
             return EXIT_SUCCESS
         case "--engine-smoke":
             return EngineSmokeTest.run(arguments: arguments)
+        case "--context-model-smoke":
+            return ContextModelSmokeTest.run(arguments: arguments)
         case "--m3-smoke":
             return M3SmokeTest.run()
         case "--m4-smoke":

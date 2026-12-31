@@ -10,6 +10,21 @@ struct CandidateWindowEntry: Equatable, Sendable {
     let shortcut: String
     let text: String
     let comment: String?
+    let isRecommended: Bool
+
+    init(
+        index: Int,
+        shortcut: String,
+        text: String,
+        comment: String?,
+        isRecommended: Bool = false
+    ) {
+        self.index = index
+        self.shortcut = shortcut
+        self.text = text
+        self.comment = comment
+        self.isRecommended = isRecommended
+    }
 }
 
 struct CandidateWindowModel: Equatable, Sendable {
@@ -18,19 +33,26 @@ struct CandidateWindowModel: Equatable, Sendable {
     let highlightedIndex: Int
     let entries: [CandidateWindowEntry]
     let preedit: String?
+    let isPredictionMode: Bool
 
     init(menu: MenuSnapshot, preedit: String? = nil) {
         pageNumber = max(menu.pageNumber, 0)
         isLastPage = menu.isLastPage
-        highlightedIndex = menu.candidates.indices.contains(menu.highlightedIndex)
-            ? menu.highlightedIndex
-            : 0
+        isPredictionMode = menu.isPredictionMode
+        if menu.isPredictionMode && menu.highlightedIndex < 0 {
+            highlightedIndex = -1
+        } else {
+            highlightedIndex = menu.candidates.indices.contains(menu.highlightedIndex)
+                ? menu.highlightedIndex
+                : 0
+        }
         entries = menu.candidates.prefix(9).enumerated().map { index, candidate in
             CandidateWindowEntry(
                 index: index,
                 shortcut: String(index + 1),
                 text: candidate.text,
-                comment: candidate.comment
+                comment: candidate.comment,
+                isRecommended: candidate.isRecommended
             )
         }
         let trimmedPreedit = preedit?.trimmingCharacters(in: .newlines)
@@ -459,21 +481,25 @@ final class CandidateListView: NSView {
         )
         let textSize = textAttributed.size()
         let textNaturalWidth = textSize.width
+        let starWidth = entry.isRecommended ? CandidateWindowTheme.recommendedStarWidth : 0
+        let starGap: CGFloat = entry.isRecommended ? CandidateWindowTheme.recommendedStarGap : 0
+        let starTotalWidth = starWidth + starGap
         let commentSize = comment.isEmpty ? .zero : commentAttributed.size()
         let commentNaturalWidth = commentSize.width
         let commentGap: CGFloat = comment.isEmpty ? 0 : CandidateWindowTheme.commentGap
 
-        // The candidate text keeps priority; the comment follows it directly and
-        // takes whatever width is left, truncating first.
+        // The candidate text and recommended star keep priority; the comment
+        // follows directly and takes whatever width is left, truncating first.
+        let nonCommentWidth = contentWidth - starTotalWidth
         var commentWidth: CGFloat = 0
-        if !comment.isEmpty, textNaturalWidth + commentGap + commentNaturalWidth > contentWidth {
-            commentWidth = min(commentNaturalWidth, max(contentWidth * 0.36, 24))
+        if !comment.isEmpty, textNaturalWidth + commentGap + commentNaturalWidth > nonCommentWidth {
+            commentWidth = min(commentNaturalWidth, max(nonCommentWidth * 0.36, 24))
         } else if !comment.isEmpty {
             commentWidth = commentNaturalWidth
         }
-        let textWidth = min(ceil(textNaturalWidth), max(contentWidth - commentGap - commentWidth, 0))
+        let textWidth = min(ceil(textNaturalWidth), max(nonCommentWidth - commentGap - commentWidth, 0))
         if commentWidth > 0 {
-            commentWidth = min(commentNaturalWidth, max(contentWidth - textWidth - commentGap, 0))
+            commentWidth = min(commentNaturalWidth, max(nonCommentWidth - textWidth - commentGap, 0))
         }
         let textHeight = ceil(textSize.height)
         let textRect = NSRect(
@@ -487,6 +513,18 @@ final class CandidateListView: NSView {
             options: [.truncatesLastVisibleLine, .usesLineFragmentOrigin]
         )
 
+        var trailingX = textRect.maxX
+        if entry.isRecommended {
+            let starRect = NSRect(
+                x: trailingX + starGap,
+                y: round(frame.midY - starWidth / 2),
+                width: starWidth,
+                height: starWidth
+            )
+            drawRecommendedStar(in: starRect)
+            trailingX = starRect.maxX
+        }
+
         if commentWidth > 0 {
             // Align the comment's baseline with the candidate text so the two sizes read as one line.
             let primaryDescender = typography.minimumDescender(for: .primary)
@@ -494,7 +532,7 @@ final class CandidateListView: NSView {
             let commentHeight = ceil(commentSize.height)
             let baseline = textRect.maxY + primaryDescender
             let commentRect = NSRect(
-                x: textRect.maxX + commentGap,
+                x: trailingX + commentGap,
                 y: round(baseline - commentHeight - commentDescender),
                 width: commentWidth,
                 height: commentHeight
@@ -560,6 +598,26 @@ final class CandidateListView: NSView {
             ),
             in: layout.nextPageFrame
         )
+    }
+
+    private func drawRecommendedStar(in rect: NSRect) {
+        let cx = rect.midX
+        let cy = rect.midY
+        let outer = min(rect.width, rect.height) * 0.44
+        let inner = outer * 0.34
+        let path = NSBezierPath()
+        // Crisp 4-point AI sparkle star in blue-purple.
+        path.move(to: NSPoint(x: cx, y: cy - outer))
+        path.line(to: NSPoint(x: cx + inner, y: cy - inner))
+        path.line(to: NSPoint(x: cx + outer, y: cy))
+        path.line(to: NSPoint(x: cx + inner, y: cy + inner))
+        path.line(to: NSPoint(x: cx, y: cy + outer))
+        path.line(to: NSPoint(x: cx - inner, y: cy + inner))
+        path.line(to: NSPoint(x: cx - outer, y: cy))
+        path.line(to: NSPoint(x: cx - inner, y: cy - inner))
+        path.close()
+        FengYuPalette.recommendedStar.setFill()
+        path.fill()
     }
 
     private func drawCentered(_ string: NSAttributedString, in rect: NSRect) {

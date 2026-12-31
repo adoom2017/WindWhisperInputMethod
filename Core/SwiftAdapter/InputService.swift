@@ -1131,6 +1131,130 @@ private final class NativeDictionary: @unchecked Sendable {
         guard let second = finalKey[final] else { return nil }
         return (initialKey[initial] ?? initial) + second
     }
+
+    static let validPinyinSyllables: Set<String> = [
+        "a", "ai", "an", "ang", "ao", "ba", "bai", "ban", "bang", "bao", "bei", "ben", "beng",
+        "bi", "bian", "biang", "biao", "bie", "bin", "bing", "bo", "bu", "ca", "cai", "can",
+        "cang", "cao", "ce", "cei", "cen", "ceng", "cha", "chai", "chan", "chang", "chao", "che",
+        "chen", "cheng", "chi", "chong", "chou", "chu", "chua", "chuai", "chuan", "chuang",
+        "chui", "chun", "chuo", "ci", "cong", "cou", "cu", "cuan", "cui", "cun", "cuo", "da",
+        "dai", "dan", "dang", "dao", "de", "dei", "den", "deng", "di", "dia", "dian", "diao",
+        "die", "ding", "diu", "dong", "dou", "du", "duan", "dui", "dun", "duo", "e", "ei", "en",
+        "eng", "er", "fa", "fan", "fang", "fei", "fen", "feng", "fiao", "fo", "fou", "fu", "ga",
+        "gai", "gan", "gang", "gao", "ge", "gei", "gen", "geng", "gong", "gou", "gu", "gua",
+        "guai", "guan", "guang", "gui", "gun", "guo", "ha", "hai", "han", "hang", "hao", "he",
+        "hei", "hen", "heng", "hong", "hou", "hu", "hua", "huai", "huan", "huang", "hui",
+        "hun", "huo", "ji", "jia", "jian", "jiang", "jiao", "jie", "jin", "jing", "jiong", "jiu",
+        "ju", "juan", "jue", "jun", "ka", "kai", "kan", "kang", "kao", "ke", "kei", "ken",
+        "keng", "kong", "kou", "ku", "kua", "kuai", "kuan", "kuang", "kui", "kun", "kuo", "la",
+        "lai", "lan", "lang", "lao", "le", "lei", "leng", "li", "lia", "lian", "liang", "liao",
+        "lie", "lin", "ling", "liu", "lo", "long", "lou", "lu", "luan", "lun", "luo", "lv",
+        "lve", "ma", "mai", "man", "mang", "mao", "me", "mei", "men", "meng", "mi", "mian",
+        "miao", "mie", "min", "ming", "miu", "mo", "mou", "mu", "na", "nai", "nan", "nang",
+        "nao", "ne", "nei", "nen", "neng", "ni", "nian", "niang", "niao", "nie", "nin", "ning",
+        "niu", "nong", "nou", "nu", "nuan", "nun", "nuo", "nv", "nve", "o", "ou", "pa", "pai",
+        "pan", "pang", "pao", "pei", "pen", "peng", "pi", "pian", "piao", "pie", "pin", "ping",
+        "po", "pou", "pu", "qi", "qia", "qian", "qiang", "qiao", "qie", "qin", "qing", "qiong",
+        "qiu", "qu", "quan", "que", "qun", "ran", "rang", "rao", "re", "ren", "reng", "ri",
+        "rong", "rou", "ru", "rua", "ruan", "rui", "run", "ruo", "sa", "sai", "san", "sang",
+        "sao", "se", "sen", "seng", "sha", "shai", "shan", "shang", "shao", "she", "shei",
+        "shen", "sheng", "shi", "shou", "shu", "shua", "shuai", "shuan", "shuang", "shui",
+        "shun", "shuo", "si", "song", "sou", "su", "suan", "sui", "sun", "suo", "ta", "tai",
+        "tan", "tang", "tao", "te", "tei", "teng", "ti", "tian", "tiao", "tie", "ting", "tong",
+        "tou", "tu", "tuan", "tui", "tun", "tuo", "wa", "wai", "wan", "wang", "wei", "wen",
+        "weng", "wo", "wu", "xi", "xia", "xian", "xiang", "xiao", "xie", "xin", "xing",
+        "xiong", "xiu", "xu", "xuan", "xue", "xun", "ya", "yan", "yang", "yao", "ye", "yi",
+        "yin", "ying", "yo", "yong", "you", "yu", "yuan", "yue", "yun", "za", "zai", "zan",
+        "zang", "zao", "ze", "zei", "zen", "zeng", "zha", "zhai", "zhan", "zhang", "zhao",
+        "zhe", "zhei", "zhen", "zheng", "zhi", "zhong", "zhou", "zhu", "zhua", "zhuai",
+        "zhuan", "zhuang", "zhui", "zhun", "zhuo", "zi", "zong", "zou", "zu", "zuan", "zui",
+        "zun", "zuo",
+    ]
+
+    static let flypyPairToSyllable: [String: String] = {
+        var map = [String: String]()
+        for syllable in validPinyinSyllables {
+            if let code = flypySyllable(syllable), map[code] == nil {
+                map[code] = syllable
+            }
+        }
+        return map
+    }()
+
+    static func segmentPinyinUnits(
+        buffer rawBuffer: String,
+        schema: FengYuSchema
+    ) -> [(kind: String, syllable: String)] {
+        let lower = rawBuffer.lowercased()
+        switch schema {
+        case .flypy:
+            return []
+        case .flypyPhonetic:
+            let letters = lower.filter { $0.isASCII && $0.isLetter }
+            guard !letters.isEmpty else { return [] }
+            let chars = Array(letters)
+            var units = [(kind: String, syllable: String)]()
+            var index = 0
+            while index + 1 < chars.count {
+                let pair = String(chars[index...index + 1])
+                guard let syllable = flypyPairToSyllable[pair] else {
+                    return []
+                }
+                units.append(("f", syllable))
+                index += 2
+            }
+            if index < chars.count {
+                let ch = chars[index]
+                let initial: String
+                switch ch {
+                case "v": initial = "zh"
+                case "i": initial = "ch"
+                case "u": initial = "sh"
+                default: initial = String(ch)
+                }
+                units.append(("p", initial))
+            }
+            return units
+        case .fullPinyin:
+            var units = [(kind: String, syllable: String)]()
+            for segment in lower.split(separator: "'") {
+                let s = String(segment)
+                guard s.allSatisfy({ $0.isASCII && $0.isLetter }) else { return [] }
+                let bytes = Array(s.utf8)
+                let n = bytes.count
+                // DP: maximize matched full syllables from left to right.
+                var dp = Array(repeating: [String]?.none, count: n + 1)
+                dp[0] = []
+                for pos in 0..<n {
+                    guard let prefix = dp[pos] else { continue }
+                    let upper = min(n, pos + 6)
+                    for end in (pos + 1)...upper {
+                        let sub = String(decoding: bytes[pos..<end], as: UTF8.self)
+                        guard validPinyinSyllables.contains(sub) else { continue }
+                        let candidate = prefix + [sub]
+                        if dp[end] == nil || candidate.count < dp[end]!.count {
+                            dp[end] = candidate
+                        }
+                    }
+                }
+                if let matched = dp[n] {
+                    for syl in matched {
+                        units.append(("f", syl))
+                    }
+                } else if let bestEnd = (0..<n).reversed().first(where: { dp[$0] != nil }),
+                          let matched = dp[bestEnd] {
+                    for syl in matched {
+                        units.append(("f", syl))
+                    }
+                    let tail = String(decoding: bytes[bestEnd..<n], as: UTF8.self)
+                    units.append(("p", tail))
+                } else {
+                    units.append(("p", s))
+                }
+            }
+            return units
+        }
+    }
 }
 
 struct InputEngineDiagnostics: Equatable, Sendable {
@@ -2102,10 +2226,22 @@ final class InputService: @unchecked Sendable {
 }
 
 final class InputSession: @unchecked Sendable {
+    struct CompositionContextInfo: Sendable {
+        let schema: FengYuSchema
+        let buffer: String
+        let queryGeneration: UInt64
+        let isTraditional: Bool
+        let isSpecialMode: Bool
+        let candidates: [String]
+        let firstCandidateIsCustom: Bool
+        let pinyinUnits: [(kind: String, syllable: String)]
+    }
+
     private struct SessionCandidate {
         let text: String
         let sourceText: String
         let comment: String?
+        var isRecommended: Bool = false
     }
 
     private enum Key {
@@ -2527,7 +2663,11 @@ final class InputSession: @unchecked Sendable {
                 isLastPage: pageEnd >= candidates.count && !hasMoreCandidates,
                 highlightedIndex: max(0, highlightedIndex - pageStart),
                 candidates: pageCandidates.map {
-                    CandidateSnapshot(text: $0.text, comment: $0.comment)
+                    CandidateSnapshot(
+                        text: $0.text,
+                        comment: $0.comment,
+                        isRecommended: $0.isRecommended
+                    )
                 },
                 hasMoreCandidates: hasMoreCandidates,
                 queryGeneration: queryGeneration
@@ -2542,7 +2682,81 @@ final class InputSession: @unchecked Sendable {
         )
     }
 
-    private func updateCandidates() {
+    func compositionContextInfo() -> CompositionContextInfo {
+        lock.lock()
+        defer { lock.unlock() }
+        let isSpecial = buffer.isEmpty || buffer.first == "=" || buffer.first == ";"
+            || reverseLookupMarkerOffset != nil
+        let units = isSpecial
+            ? []
+            : NativeDictionary.segmentPinyinUnits(buffer: buffer, schema: schema)
+        let firstIsCustom = candidates.first.map {
+            service.dictionary.isCustomPhrase($0.sourceText, schema: schema)
+        } ?? false
+        return CompositionContextInfo(
+            schema: schema,
+            buffer: buffer,
+            queryGeneration: queryGeneration,
+            isTraditional: options["simplification"] == false,
+            isSpecialMode: isSpecial,
+            candidates: candidates.map(\.text),
+            firstCandidateIsCustom: firstIsCustom,
+            pinyinUnits: units
+        )
+    }
+
+    @discardableResult
+    func applyContextualRecommendation(
+        text: String,
+        insertIfMissing: Bool,
+        expectedGeneration: UInt64
+    ) -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        guard queryGeneration == expectedGeneration, !buffer.isEmpty, !text.isEmpty else {
+            return false
+        }
+        if let existingIndex = candidates.firstIndex(where: { $0.text == text }) {
+            var promoted = candidates.remove(at: existingIndex)
+            promoted.isRecommended = true
+            candidates.insert(promoted, at: 0)
+            highlightedIndex = 0
+            pageNumber = 0
+            return true
+        }
+        guard insertIfMissing else {
+            return false
+        }
+        candidates.insert(
+            SessionCandidate(
+                text: text,
+                sourceText: text,
+                comment: nil,
+                isRecommended: true
+            ),
+            at: 0
+        )
+        convertedCandidateTexts.insert(text)
+        highlightedIndex = 0
+        pageNumber = 0
+        return true
+    }
+
+    @discardableResult
+    func markTopCandidateRecommended(expectedGeneration: UInt64) -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        guard queryGeneration == expectedGeneration, !candidates.isEmpty else {
+            return false
+        }
+        guard !candidates[0].isRecommended else {
+            return false
+        }
+        candidates[0].isRecommended = true
+        return true
+    }
+
+    func updateCandidates() {
         let transform = scriptTransform
         queryGeneration &+= 1
         candidateCursor = nil

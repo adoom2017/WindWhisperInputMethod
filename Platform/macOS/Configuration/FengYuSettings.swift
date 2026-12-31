@@ -93,6 +93,9 @@ struct FengYuSettingsSnapshot: Equatable, Sendable {
     var punctuationConversions = PunctuationConversion.defaults
     var usesSimplifiedChinese: Bool
     var rememberAppInputMode = true
+    var contextRecommendationEnabled = true
+    var contextSentenceCompositionEnabled = true
+    var contextNextWordPredictionEnabled = true
     var candidateOrientation: CandidateOrientation
     var colorScheme: CandidateColorScheme
     var candidateLayoutDensity: CandidateLayoutDensity = .standard
@@ -171,6 +174,9 @@ final class FengYuSettingsStore: @unchecked Sendable {
         static let punctuationConversions = "settings.punctuationConversions.v1"
         static let simplified = "settings.simplified.v1"
         static let rememberAppInputMode = "settings.rememberAppInputMode.v1"
+        static let contextRecommendationEnabled = "settings.contextRecommendation.v1"
+        static let contextSentenceCompositionEnabled = "settings.contextSentenceComposition.v1"
+        static let contextNextWordPredictionEnabled = "settings.contextNextWordPrediction.v1"
         static let orientation = "settings.candidateOrientation.v1"
         static let colorScheme = "settings.colorScheme.v1"
         static let layoutDensity = "settings.candidateLayoutDensity.v1"
@@ -188,6 +194,9 @@ final class FengYuSettingsStore: @unchecked Sendable {
             punctuationConversions,
             simplified,
             rememberAppInputMode,
+            contextRecommendationEnabled,
+            contextSentenceCompositionEnabled,
+            contextNextWordPredictionEnabled,
             orientation,
             colorScheme,
             layoutDensity,
@@ -286,6 +295,12 @@ final class FengYuSettingsStore: @unchecked Sendable {
                 ?? FengYuSettingsSnapshot.defaults.usesSimplifiedChinese,
             rememberAppInputMode: boolValue(forKey: Key.rememberAppInputMode)
                 ?? FengYuSettingsSnapshot.defaults.rememberAppInputMode,
+            contextRecommendationEnabled: boolValue(forKey: Key.contextRecommendationEnabled)
+                ?? FengYuSettingsSnapshot.defaults.contextRecommendationEnabled,
+            contextSentenceCompositionEnabled: boolValue(forKey: Key.contextSentenceCompositionEnabled)
+                ?? FengYuSettingsSnapshot.defaults.contextSentenceCompositionEnabled,
+            contextNextWordPredictionEnabled: boolValue(forKey: Key.contextNextWordPredictionEnabled)
+                ?? FengYuSettingsSnapshot.defaults.contextNextWordPredictionEnabled,
             candidateOrientation: enumValue(CandidateOrientation.self, forKey: Key.orientation)
                 ?? FengYuSettingsSnapshot.defaults.candidateOrientation,
             colorScheme: enumValue(CandidateColorScheme.self, forKey: Key.colorScheme)
@@ -324,6 +339,9 @@ final class FengYuSettingsStore: @unchecked Sendable {
         )
         defaults.set(snapshot.usesSimplifiedChinese, forKey: Key.simplified)
         defaults.set(snapshot.rememberAppInputMode, forKey: Key.rememberAppInputMode)
+        defaults.set(snapshot.contextRecommendationEnabled, forKey: Key.contextRecommendationEnabled)
+        defaults.set(snapshot.contextSentenceCompositionEnabled, forKey: Key.contextSentenceCompositionEnabled)
+        defaults.set(snapshot.contextNextWordPredictionEnabled, forKey: Key.contextNextWordPredictionEnabled)
         defaults.set(snapshot.candidateOrientation.rawValue, forKey: Key.orientation)
         defaults.set(snapshot.colorScheme.rawValue, forKey: Key.colorScheme)
         defaults.set(snapshot.candidateLayoutDensity.rawValue, forKey: Key.layoutDensity)

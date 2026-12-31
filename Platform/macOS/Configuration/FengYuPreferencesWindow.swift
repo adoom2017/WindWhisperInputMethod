@@ -180,6 +180,9 @@ private final class FengYuPreferencesModel: ObservableObject {
             $0.usesASCIIPunctuation = defaults.usesASCIIPunctuation
             $0.autoPairPunctuation = defaults.autoPairPunctuation
             $0.punctuationConversions = defaults.punctuationConversions
+            $0.contextRecommendationEnabled = defaults.contextRecommendationEnabled
+            $0.contextSentenceCompositionEnabled = defaults.contextSentenceCompositionEnabled
+            $0.contextNextWordPredictionEnabled = defaults.contextNextWordPredictionEnabled
         }
     }
 
@@ -672,6 +675,19 @@ private struct InputPreferencesTab: View {
                             : "在中文标点模式下，按对应按键时自动转换为中文标点。"
                     )
                 }
+
+                Section {
+                    Toggle("按上文智能选词", isOn: contextRecommendationBinding)
+                        .toggleStyle(.switch)
+                    Toggle("按上文长句组词", isOn: contextSentenceCompositionBinding)
+                        .toggleStyle(.switch)
+                    Toggle("打完一词后显示联想", isOn: contextNextWordPredictionBinding)
+                        .toggleStyle(.switch)
+                } header: {
+                    Text("智能上文推荐（本机离线）")
+                } footer: {
+                    Text("使用内置小模型在本地 CPU 读取光标前上文进行重排、组句与联想，不联网、不读取密码框及终端窗口。")
+                }
             }
             .formStyle(.grouped)
 
@@ -737,6 +753,36 @@ private struct InputPreferencesTab: View {
                         $0.punctuationConversions.remove(conversion)
                     }
                 }
+            }
+        )
+    }
+
+    private var contextRecommendationBinding: Binding<Bool> {
+        Binding(
+            get: { model.settings.contextRecommendationEnabled },
+            set: { value in
+                model.updateSettings { $0.contextRecommendationEnabled = value }
+                ContextModelManager.shared.warmUpIfEnabled()
+            }
+        )
+    }
+
+    private var contextSentenceCompositionBinding: Binding<Bool> {
+        Binding(
+            get: { model.settings.contextSentenceCompositionEnabled },
+            set: { value in
+                model.updateSettings { $0.contextSentenceCompositionEnabled = value }
+                ContextModelManager.shared.warmUpIfEnabled()
+            }
+        )
+    }
+
+    private var contextNextWordPredictionBinding: Binding<Bool> {
+        Binding(
+            get: { model.settings.contextNextWordPredictionEnabled },
+            set: { value in
+                model.updateSettings { $0.contextNextWordPredictionEnabled = value }
+                ContextModelManager.shared.warmUpIfEnabled()
             }
         )
     }

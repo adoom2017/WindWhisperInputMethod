@@ -107,6 +107,9 @@ jobs:
             --password "$APPLE_APP_PASSWORD" \
             --keychain "$KEYCHAIN_PATH"
 
+      - name: Fetch built-in context model and ONNX Runtime
+        run: Scripts/fetch-context-model.sh
+
       - name: Verify project metadata
         run: Scripts/verify-project.sh
 

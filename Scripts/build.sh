@@ -34,6 +34,11 @@ if [[ ! "$marketing_version" =~ ^[0-9]+\.[0-9]+(\.[0-9]+)?$ ]]; then
     exit 64
 fi
 
+if [[ ! -f "$project_root/Resources/ContextModel/laya.mini.w4.onnx" \
+    || ! -f "$project_root/Vendor/onnxruntime/lib/libonnxruntime.dylib" ]]; then
+    "$project_root/Scripts/fetch-context-model.sh"
+fi
+
 destination="generic/platform=macOS"
 if [[ "$configuration" == "Debug" ]]; then
     destination="platform=macOS,arch=arm64"
