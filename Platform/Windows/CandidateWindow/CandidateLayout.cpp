@@ -200,7 +200,9 @@ CandidateLayoutResult ComputeCandidateLayout(
             if (m.comment_width > 0) {
                 full_w += comment_gap + m.comment_width;
             }
-            const int bounded_candidate = (std::min)(candidate_w, max_item_w);
+            // Limit the extra space for comments, but keep the full candidate
+            // when it fits. The row budget below handles narrow work areas.
+            const int bounded_candidate = (std::min)(candidate_w, max_work_width);
             item_widths.push_back(
                 (std::max)({min_item_w, bounded_candidate,
                             (std::min)(full_w, max_item_w)}));
